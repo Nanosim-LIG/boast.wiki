@@ -430,7 +430,7 @@ original code.
 Declare the constants used by the code.
 
 #+begin_src ruby
-NR=128lstopo
+NR=128
 NTHETA=128
 NVPAR=32
 NPHI=32
