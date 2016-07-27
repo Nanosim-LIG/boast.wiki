@@ -637,11 +637,24 @@ We now declare the input and output variables =f=, =f0=, and
 in BOAST that type is called =Real=. These variables have more than
 one dimension, whose sizes are defined with =Dim=.
 
+Input variables, which are sent /to/ the kernel, must be specified
+with /:dir => :in/.
+
+Output variables, which are calculated /by/ the kernel, must be
+specified with /:dir => :out/.
+
+If a variable is used both for input and output, use /:dir => :inout/.
+
 #+begin_src ruby
   f = Real( "f", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out)
   f0 = Real( "f0", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :in)
   f1 = Real( "f1", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out)
 #+end_src
+
+Notice how the name of the variables appears in two places. For
+instance, in =/f = Real("f", ...)= the first /f/ is the name used by
+our script and the second /"f"/ is the name used inside the kernel.
+
 
 We also need a struct: =geom=. We specified this struct in the
 reference code, but that was in the C code. We need to provide an
@@ -665,17 +678,38 @@ equivalent specification our script can access:
 #+end_src
 
 Now that everything is in place we create one kernel for each
-function:
+function. We start by choosing a name and defining what types of
+parameters are accepted and what type is returned:
 
 =fn_init=
 #+begin_src ruby
   p_init = Procedure("fn_init",[f,geom], :return => Int("a"))
-  
+#+end_src
+
+Again, the name appears twice: /p_init/ is the name used by our script
+and /fn_init/ the internal name. The parameters used by the kernel
+(/f, geom/) are passed inside a list (/[]/) as the second
+argument. Lastly, the return value is given as an /Int/.
+
+Now that we declared the function we create a kernel object and give
+it the function declaration:
+
+#+begin_src ruby
   k_init = CKernel::new
   k_init.procedure = p_init
+#+end_src
+
+The kernel still lacks the function code. The code is sent to the
+kernel with /get_output.print/. We already have the code in variables
+so let's send that to /get_output.print/:
+
+#+begin_src ruby
   get_output.print macro_ref
   get_output.print init_ref
 #+end_src
+
+The same process is repeated for the other functions: =fn_advec= and
+=fn_verif=.
 
 =fn_advec=
 #+begin_src ruby
@@ -705,8 +739,8 @@ We pop the lang we defined before and return the kernels.
 end
 #+end_src
 
-Now that the reference implementation is over We can start writing our
-kernel.
+Now that the reference implementation is over. We can start writing our
+optimized kernel.
 
 We start by creating a new function, =generate_fn_advec= and defining
 the defaults for our parameters. Our parameters are:
@@ -714,6 +748,9 @@ the defaults for our parameters. Our parameters are:
 - =omp_num_threads= :: number of threads
 - =nontemporal= :: the use or not of #pragma vector nontemporal
 - =unroll= :: manual level of loop unrolling
+
+Notice this function receives /options/ as a parameter, allowing the
+caller to choose a different set of options than those defined below:
 
 #+begin_src ruby
 def generate_fn_advec(options = {})
@@ -748,6 +785,11 @@ We declare what variables this kernel uses. They are:
 
 Build =#pragma vector=. This function allows the use of no =vector=
 pragma, =vector= =always=, and =vector= =always= and =nontemporal=.
+What it does is output the pragma lines only if they are in the
+options. For instance, if =options[:vector_pragmas]= is false, it won't
+output anything. Otherwise, it will output =#pragma vector always=. If
+=options[:nontemporal]= is true as well, it will also output =#pragma
+vector nontemporal=.
 
 #+begin_src ruby
   vector_pragmas = lambda {
@@ -761,6 +803,10 @@ pragma, =vector= =always=, and =vector= =always= and =nontemporal=.
 Now we create the function using the different combinations of
 parameters. Notice the use of =options[:NAME]= to generate different
 code depending on the parameters being tested.
+
+Notice how here the variables do not specify a direction (e.g. /:dir
+=> :in/). The reason for that is these variables are local to the
+function.
 
 #+begin_src ruby
   p = Procedure("fn_advec",[f0,f1,geom], :return => Int("a")) {
@@ -813,7 +859,7 @@ code depending on the parameters being tested.
   }
 #+end_src
 
-Now that the code is finished, we create a kernel and return.
+Now that the code is finished, we create a kernel and return it.
 
 #+begin_src ruby
   k = CKernel::new
@@ -831,7 +877,7 @@ nbrepeat = 32
 set_array_start(0)
 #+end_src
 
-Compile the reference code.
+Compile the reference code with OpenMP enabled.
 
 #+begin_src ruby
 k_init, k_ref, k_verif = generate_reference
@@ -853,7 +899,7 @@ fnp1_ref = ANArray::float(64, ALLOCSIZER*NTHETA*NPHI*NVPAR)
 geo = NArray::float(11)
 #+end_src
 
-Execute the reference implementation and store the results.
+Execute the reference implementation 32 times and store the results.
 
 #+begin_src ruby
 k_init.run(fn, geo)
