@@ -3,7 +3,7 @@ This document describes a way to optimize a 1D Lagrange code from
 [[http://gyseladoc.gforge.inria.fr][Gysela]]. The original code was written for Intel Xeon Phi, so many of
 the original optimizations decrease performance on other platforms.
 ** Target Platform
-[[./img/topology.png]]
+[[img/topology.png]]
 
 #+begin_example
 [bulldog@login ~]$ lscpu 
