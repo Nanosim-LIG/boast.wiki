@@ -1334,3 +1334,4 @@ plot(p)
 
 #+RESULTS:
 [[file:img/lagrange1d-holly.pdf]]
+[[img/lagrange1d-node008-speedup.png]]
