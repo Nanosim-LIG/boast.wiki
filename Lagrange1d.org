@@ -1,0 +1,1290 @@
+* Autotuning 1D Lagrange with BOAST
+This document describes a way to optimize a 1D Lagrange code from
+[[http://gyseladoc.gforge.inria.fr][Gysela]]. The original code was written for Intel Xeon Phi, so many of
+the original optimizations decrease performance on other platforms.
+** Target Platform
+[[./img/topology.png]]
+
+#+begin_example
+[bulldog@login ~]$ lscpu 
+Architecture:          x86_64
+CPU op-mode(s):        32-bit, 64-bit
+Byte Order:            Little Endian
+CPU(s):                24
+On-line CPU(s) list:   0-23
+Thread(s) per core:    2
+Core(s) per socket:    6
+Socket(s):             2
+NUMA node(s):          2
+Vendor ID:             GenuineIntel
+CPU family:            6
+Model:                 44
+Stepping:              2
+CPU MHz:               3066.836
+BogoMIPS:              6133.23
+Virtualization:        VT-x
+L1d cache:             32K
+L1i cache:             32K
+L2 cache:              256K
+L3 cache:              12288K
+NUMA node0 CPU(s):     0,2,4,6,8,10,12,14,16,18,20,22
+NUMA node1 CPU(s):     1,3,5,7,9,11,13,15,17,19,21,23
+#+end_example
+** Original C Source Code
+#+begin_src C
+// [gys_gl@helios91 proto_lagrange1d]$ export OMP_NUM_THREADS=236; export KMP_PLACE_THREADS=59c,4t; mic_launch
+// OK 0 0 0 0, 0.00000e+00 0.00000e+00 0.00000e+00
+// OK 25 51 6 3, 5.05127e-01 5.05128e-01 -6.87234e-08
+// OK 22 51 6 19, 4.75175e-01 4.75175e-01 -6.46483e-08
+// OK 50 102 12 6, -4.13077e-01 -4.13077e-01 5.61999e-08
+// OK 47 102 12 22, -4.86272e-01 -4.86272e-01 6.61581e-08
+// OK 75 25 19 9, 2.82227e-01 2.82227e-01 -3.83974e-08
+// OK 72 25 19 25, 2.13777e-01 2.13777e-01 -2.90847e-08
+// OK 97 76 25 28, -5.63214e-01 -5.63214e-01 7.66262e-08
+// OK 100 76 25 12, -5.51022e-01 -5.51022e-01 7.49674e-08
+// OK 125 127 31 15, -5.86072e-04 -5.86072e-04 7.97361e-11
+// OK 122 127 31 31, -1.27696e-03 -1.27696e-03 1.73732e-10
+// 
+// Timer             fn_advec lastcall :       2541.00000 us  summing up all calls:      37243.00000 us
+// == end timer list level 1 ==, lastcalls:         2541.00000 us, summing up :        37243.00000 
+// Time 2541000.0 nano s,    Bandwidth 105.6 GB/s, GFLOps 46.2
+//
+// [gys_gl@helios88 proto_lagrange1d]$ export OMP_NUM_THREADS=16; unset KMP_PLACE_THREADS; sb_launch
+// OK 0 0 0 0, 0.00000e+00 0.00000e+00 0.00000e+00
+// OK 50 102 12 6, -4.13077e-01 -4.13077e-01 5.61999e-08
+// OK 47 102 12 22, -4.86272e-01 -4.86272e-01 6.61581e-08
+// OK 100 76 25 12, -5.51022e-01 -5.51022e-01 7.49674e-08
+// OK 97 76 25 28, -5.63214e-01 -5.63214e-01 7.66262e-08
+// OK 25 51 6 3, 5.05127e-01 5.05128e-01 -6.87234e-08
+// OK 22 51 6 19, 4.75175e-01 4.75175e-01 -6.46483e-08
+// OK 72 25 19 25, 2.13777e-01 2.13777e-01 -2.90847e-08
+// OK 75 25 19 9, 2.82227e-01 2.82227e-01 -3.83974e-08
+// OK 122 127 31 31, -1.27696e-03 -1.27696e-03 1.73732e-10
+// OK 125 127 31 15, -5.86072e-04 -5.86072e-04 7.97361e-11
+// 
+// Timer             fn_advec lastcall :       4692.00000 us  summing up all calls:      28469.00000 us
+// == end timer list level 1 ==, lastcalls:         4692.00000 us, summing up :        28469.00000 
+// Time 4692000.0 nano s,    Bandwidth 57.2 GB/s, GFLOps 25.0
+// 
+#ifdef _HANDCLOCK_
+#define _CLOCK_VARDEFINE
+#include "clock.h"
+#endif
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#if defined(__MIC__)
+#include <immintrin.h>
+#endif
+
+#ifndef NBREPEAT
+#define NBREPEAT 2
+#endif
+#ifndef NR
+#define NR 128
+#endif
+#ifndef NTHETA
+#define NTHETA 128
+#endif
+#ifndef NVPAR
+#define NVPAR 32
+#endif
+#ifndef NPHI
+#define NPHI 32
+#endif
+
+#define DECNR 8
+#define ALLOCSIZER (2*DECNR+NR)
+  
+#define FVAL(f,i1,i2,i3,i4) \
+ f[DECNR+i1+ALLOCSIZER*(i2+NTHETA*(i3+NPHI*(i4)))]
+
+typedef struct {
+  double thetamin, dtheta;
+  double phimin, dphi;
+  double rmin, dr;
+  double vparmin, dvpar;
+  double *thetatmp;
+  double *phitmp;
+  double *rtmp;
+} geom_t;
+
+int fn_init(double *f, geom_t *geom) {
+  int ivpar, iphi, itheta,ir;
+  double rval, thval, pval, vval;
+  geom->rtmp = malloc(NR*sizeof(double));
+  geom->thetatmp = malloc(NTHETA*sizeof(double));
+  geom->phitmp = malloc(NPHI*sizeof(double));
+  for (iphi=0; iphi<NPHI; iphi++) geom->phitmp[iphi]=sin( geom->phimin   + iphi  *geom->dphi );
+  for (itheta=0; itheta<NTHETA; itheta++) geom->thetatmp[itheta]=sin( geom->thetamin + itheta*geom->dtheta + geom->dtheta*.5);
+  for (ir=0; ir<NR; ir++) geom->rtmp[ir] = sin( ir*geom->dr );
+
+#pragma omp parallel for schedule(static) private(ir,itheta,iphi,ivpar,rval,thval,pval,vval)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+#pragma vector always
+#pragma ivdep
+	for (ir=0; ir<NR; ir++) {
+          rval  = geom->rtmp[ir];
+	  thval = geom->thetatmp[itheta];
+	  pval  = geom->phitmp[iphi];
+          vval  = 1.;
+	  FVAL(f,ir,itheta,iphi,ivpar) = rval * thval * pval * vval;
+	}
+      }
+    }
+  }
+  return 0;
+}
+
+int fn_verif(double *f, geom_t *geom) {
+  int ivpar, iphi, itheta, ir;
+  int64_t count, modulo;
+  double rval, thval, pval, vval;
+  double numres, exact;
+  modulo = NR*NTHETA*NPHI*NVPAR/10;
+  for (iphi=0; iphi<NPHI; iphi++) geom->phitmp[iphi]=sin( geom->phimin   + iphi  *geom->dphi );
+  for (itheta=0; itheta<NTHETA; itheta++) geom->thetatmp[itheta]=sin( geom->thetamin + itheta*geom->dtheta + geom->dtheta*.5);
+  for (ir=0; ir<NR; ir++) geom->rtmp[ir] = sin( ir*geom->dr +.5*geom->dr);
+
+#pragma omp parallel for schedule(static) private(ir,itheta,iphi,ivpar,count,rval,thval,pval,vval, \
+						  numres,exact)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+	for (ir=0; ir<NR; ir++) {
+          count=ir+NR*(itheta+NTHETA*(iphi+NPHI*ivpar));
+          rval  = geom->rtmp[ir];
+	  thval = geom->thetatmp[itheta];
+	  pval  = geom->phitmp[iphi];
+          vval  = 1.;
+
+          numres = FVAL(f,ir,itheta,iphi,ivpar);
+          exact  = rval * thval * pval * vval; 
+	    if (!(fabs(numres-exact) < 1.e-4)) {
+#pragma omp critical 
+	      {
+		printf( "ERROR! at %d %d %d %d, %.5e %.5e %.5e\n",
+			ir,itheta,iphi,ivpar,numres,exact,numres-exact );
+		exit(2);
+	      }
+	    } else {
+	      if (count%modulo == 0) {
+#pragma omp critical 
+		{
+		  printf( "OK %d %d %d %d, %.5e %.5e %.5e\n",
+			  ir,itheta,iphi,ivpar,numres,exact,numres-exact );
+		}
+	      }
+	    }
+	}
+      }
+    }
+  }
+  return 0;
+}
+
+inline void lag4(double posx, double *coef) {
+  double loc[4] = { -1./6., 1./2., -1./2., 1./6. };
+  coef[0] = loc[0] * (posx-1.) * (posx-2.) * (posx-3.);
+  coef[1] = loc[1] * (posx)    * (posx-2.) * (posx-3.);
+  coef[2] = loc[2] * (posx)    * (posx-1.) * (posx-3.);
+  coef[3] = loc[3] * (posx)    * (posx-1.) * (posx-2.);
+}
+
+int fn_advec_int(double *f0, double *f1, geom_t *geom) {
+  int ivpar, iphi, itheta, ir;
+  double numres, posx;
+  double coef0, coef1, coef2, coef3;
+
+#if defined(__MIC__)
+  __assume_aligned(f0, 64);
+  __assume_aligned(f1, 64);
+  TIMER_DEFINE(advec1D, "fn_advec_int"  , 1);
+  TIMER_BEGIN(advec1D);
+
+#pragma omp parallel private(ir,itheta,iphi,ivpar, \
+			     numres,coef0,coef1,coef2,coef3,posx)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+#pragma omp for schedule(static) collapse(2)
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+	  register __m512d coeff1;
+	  register __m512d coeff2;
+	  register __m512d coeff3;
+	  register __m512d coeff4;
+ 	  register double* ptread;
+
+	  register __m512d tmpw;
+	  register __m512d tmpr1;
+	  register __m512d tmpr2;
+	  register __m512d tmpr3; 
+	  register __m512d tmpr4; 
+
+
+	  posx = 1.5;
+	  // 6*4/8=3 flop par indice ir
+	  coeff1 = _mm512_set1_pd(-1./6. * (posx-1.) * (posx-2.) * (posx-3.));
+	  coeff2 = _mm512_set1_pd(1./2. * (posx)    * (posx-2.) * (posx-3.));
+	  coeff3 = _mm512_set1_pd(-1./2. * (posx)    * (posx-1.) * (posx-3.));
+	  coeff4 = _mm512_set1_pd(1./6. * (posx)    * (posx-1.) * (posx-2.));
+
+#pragma vector nontemporal
+#pragma vector always 
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,ir-DECNR,itheta,iphi,ivpar) = FVAL(f0,NR-DECNR+ir,itheta,iphi,ivpar);
+	}
+#pragma vector nontemporal
+#pragma vector always 
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,NR+ir,itheta,iphi,ivpar) = FVAL(f0,ir,itheta,iphi,ivpar);
+	}
+
+#pragma novector 
+	for (ir=0; ir<NR; ir+=8) {
+	  ptread = &(FVAL(f0,ir,itheta,iphi,ivpar));
+	  tmpr2 = _mm512_load_pd  (ptread);
+	  tmpr1 = _mm512_loadunpacklo_pd(tmpr1, ptread-1);
+	  tmpr1 = _mm512_loadunpackhi_pd(tmpr1, ptread-1+8);
+	  tmpr3 = _mm512_loadunpacklo_pd(tmpr3, ptread+1);
+	  tmpr3 = _mm512_loadunpackhi_pd(tmpr3, ptread+1+8);
+	  tmpr4 = _mm512_loadunpacklo_pd(tmpr4, ptread+2);
+	  tmpr4 = _mm512_loadunpackhi_pd(tmpr4, ptread+2+8);
+
+	  // 1+2+2+2=7 flop par indice ir
+	  tmpw = _mm512_mul_pd(tmpr1,coeff1);
+	  tmpw = _mm512_fmadd_pd(tmpr2,coeff2,tmpw);
+	  tmpw = _mm512_fmadd_pd(tmpr3,coeff3,tmpw);
+	  tmpw = _mm512_fmadd_pd(tmpr4,coeff4,tmpw);
+
+	  _mm512_store_pd (&(FVAL(f1,ir,itheta,iphi,ivpar)), tmpw);
+	}
+      }
+    }
+  }
+
+  TIMER_END(advec1D);
+#endif
+  return 0;
+
+}
+
+int fn_advec_unroll_try(double *f0, double *f1, geom_t *geom) {
+  int ivpar, iphi, itheta, ir, cir;
+  double numres, posx, tmpf;
+  double coef0, coef1, coef2, coef3;
+
+  __assume_aligned(f0, 64);
+  __assume_aligned(f1, 64);
+  TIMER_DEFINE(advec1D, "fn_advec"  , 1);
+  TIMER_BEGIN(advec1D);
+
+#pragma omp parallel private(ir,itheta,iphi,ivpar,cir,			\
+			     numres,coef0,coef1,coef2,coef3,posx,tmpf)
+#pragma omp for schedule(static) collapse(3)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,ir-DECNR,itheta,iphi,ivpar) = FVAL(f0,NR-DECNR+ir,itheta,iphi,ivpar);
+	}
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,NR+ir,itheta,iphi,ivpar) = FVAL(f0,ir,itheta,iphi,ivpar);
+	}
+
+	posx = 1.5;
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<NR; ir++) {
+	  double coeff[] = {-1./6. * (posx-1.) * (posx-2.) * (posx-3.) ,
+			    1./2. * (posx)    * (posx-2.) * (posx-3.) ,
+			    -1./2. * (posx)    * (posx-1.) * (posx-3.) ,
+			    1./6. * (posx)    * (posx-1.) * (posx-2.) };
+	  
+	  tmpf = 0;
+#pragma unroll(4)
+	  for (cir=0; cir<4; cir++) {
+	    tmpf += FVAL(f0,ir-1+cir,itheta,iphi,ivpar) * coeff[cir];
+	  }
+	  // 7 flop par indice ir
+	  FVAL(f1,ir,itheta,iphi,ivpar)  = tmpf;
+	}
+      }
+    }
+  }
+
+  TIMER_END(advec1D);
+  return 0;
+
+}
+
+int fn_advec(double *f0, double *f1, geom_t *geom) {
+  int ivpar, iphi, itheta, ir;
+  double numres, posx;
+  double coef0, coef1, coef2, coef3;
+
+  __assume_aligned(f0, 64);
+  __assume_aligned(f1, 64);
+  TIMER_DEFINE(advec1D, "fn_advec"  , 1);
+  TIMER_BEGIN(advec1D);
+
+#pragma omp parallel private(ir,itheta,iphi,ivpar, \
+			     numres,coef0,coef1,coef2,coef3,posx)
+#pragma omp for schedule(static) collapse(3)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,ir-DECNR,itheta,iphi,ivpar) = FVAL(f0,NR-DECNR+ir,itheta,iphi,ivpar);
+	}
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,NR+ir,itheta,iphi,ivpar) = FVAL(f0,ir,itheta,iphi,ivpar);
+	}
+
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<NR; ir++) {
+	  posx = 1.5;
+
+	  FVAL(f1,ir,itheta,iphi,ivpar) = 
+	    -1./6. * (posx-1.) * (posx-2.) * (posx-3.) * 
+	    FVAL(f0,ir-1+0,itheta,iphi,ivpar) +
+	    1./2. * (posx)    * (posx-2.) * (posx-3.) *
+	    FVAL(f0,ir-1+1,itheta,iphi,ivpar) + 
+	    -1./2. * (posx)    * (posx-1.) * (posx-3.) *
+	    FVAL(f0,ir-1+2,itheta,iphi,ivpar) +
+	    1./6. * (posx)    * (posx-1.) * (posx-2.) *
+	    FVAL(f0,ir-1+3,itheta,iphi,ivpar);
+	}
+      }
+    }
+  }
+
+  TIMER_END(advec1D);
+  return 0;
+
+}
+
+
+int geom_init(geom_t* geom) {
+  geom->thetamin = 0.;
+  geom->dtheta = 2*M_PI/NTHETA;
+  geom->phimin = 0.;
+  geom->dphi   = 2*M_PI/NPHI;
+  geom->dr     = 2*M_PI/NR;
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  geom_t geom;
+  double *fn, *fnp1;
+  double timef;
+  long long int i, sizebytes, real_nbbytes, nbops;
+
+  geom_init( &geom );
+  sizebytes = sizeof(double)*ALLOCSIZER*NTHETA*NPHI*NVPAR;
+  real_nbbytes = sizeof(double)*NR*NTHETA*NPHI*NVPAR;
+  nbops = NR*NTHETA*NPHI*NVPAR*7;
+  fn   = (double*) _mm_malloc(sizebytes,64); 
+  fnp1 = (double*) _mm_malloc(sizebytes,64);
+  //  printf( "deb %p %p\n", fn, fnp1);
+
+  fn_init( fn, &geom );
+  for (i=0; i<NBREPEAT; i++) {
+#ifdef _INTRIN_  
+    fn_advec_int(fn, fnp1, &geom);
+#else
+    fn_advec( fn, fnp1, &geom);
+#endif
+  }
+  fn_verif( fnp1, &geom );
+  TIMER_PRINT_LIST(1);
+  timef = (timer_list[0][1])->ldiff_val*1000;
+  printf( "Time %.1f nano s,    Bandwidth %.1f GB/s, GFLOps %.1f\n",timef,2*real_nbbytes/timef,nbops/timef);
+}
+#+end_src
+** Step-by-Step: Rewriting the Code With BOAST
+
+First include BOAST in the script
+#+begin_src ruby
+require 'BOAST'
+include BOAST
+#+end_src
+
+BOAST can handle the timing, so we can ignore the timing part of the
+original code.
+
+
+Declare the constants used by the code.
+
+#+begin_src ruby
+NR=128lstopo
+NTHETA=128
+NVPAR=32
+NPHI=32
+DECNR=8
+ALLOCSIZER=(2*DECNR+NR)
+#+end_src
+
+Create a reference implementation we can compare against. We can use
+this to know if an optimization produces invalid results.  We are
+using C code, so we will use C as the language instead of Fortran or
+CL.
+
+#+begin_src ruby
+def generate_reference()
+  push_env( :lang => C )
+#+end_src
+
+Still inside the reference function, =generate_reference=, we will
+create one code block for each part of our reference implementation.
+
+We start by copying the macros and typedefs:
+
+#+begin_src c
+  macro_ref = <<EOF
+#ifndef NBREPEAT
+#define NBREPEAT 2
+#endif
+#ifndef NR
+#define NR 128
+#endif
+#ifndef NTHETA
+#define NTHETA 128
+#endif
+#ifndef NVPAR
+#define NVPAR 32
+#endif
+#ifndef NPHI
+#define NPHI 32
+#endif
+
+#define DECNR 8
+#define ALLOCSIZER (2*DECNR+NR)
+  
+#define FVAL(f,i1,i2,i3,i4) \
+ f[DECNR+i1+ALLOCSIZER*(i2+NTHETA*(i3+NPHI*(i4)))]
+
+typedef struct {
+  double thetamin, dtheta;
+  double phimin, dphi;
+  double rmin, dr;
+  double vparmin, dvpar;
+  double *thetatmp;
+  double *phitmp;
+  double *rtmp;
+} geom_t;
+EOF
+#+end_src
+
+We do the same for all functions.
+
+=fn_advec=, which computes the Lagrange:
+
+#+begin_src ruby
+  code_ref= <<EOF
+int fn_advec(double *f0, double *f1, geom_t *geom) {
+  int ivpar, iphi, itheta, ir;
+  double numres, posx;
+  double coef0, coef1, coef2, coef3;
+
+  __assume_aligned(f0, 64);
+  __assume_aligned(f1, 64);
+
+#pragma omp parallel private(ir,itheta,iphi,ivpar, \
+			     numres,coef0,coef1,coef2,coef3,posx)
+#pragma omp for schedule(static) collapse(3)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,ir-DECNR,itheta,iphi,ivpar) = FVAL(f0,NR-DECNR+ir,itheta,iphi,ivpar);
+	}
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,NR+ir,itheta,iphi,ivpar) = FVAL(f0,ir,itheta,iphi,ivpar);
+	}
+
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<NR; ir++) {
+	  posx = 1.5;
+
+	  FVAL(f1,ir,itheta,iphi,ivpar) = 
+	    -1./6. * (posx-1.) * (posx-2.) * (posx-3.) * 
+	    FVAL(f0,ir-1+0,itheta,iphi,ivpar) +
+	    1./2. * (posx)    * (posx-2.) * (posx-3.) *
+	    FVAL(f0,ir-1+1,itheta,iphi,ivpar) + 
+	    -1./2. * (posx)    * (posx-1.) * (posx-3.) *
+	    FVAL(f0,ir-1+2,itheta,iphi,ivpar) +
+	    1./6. * (posx)    * (posx-1.) * (posx-2.) *
+	    FVAL(f0,ir-1+3,itheta,iphi,ivpar);
+	}
+      }
+    }
+  }
+
+  return 0;
+
+}
+EOF
+#+end_src
+
+=fn_init=, responsible for initialization:
+#+begin_src ruby
+  init_ref = <<EOF
+int fn_init(double *f, geom_t *geom) {
+  int ivpar, iphi, itheta,ir;
+  double rval, thval, pval, vval;
+  geom->rtmp = malloc(NR*sizeof(double));
+  geom->thetatmp = malloc(NTHETA*sizeof(double));
+  geom->phitmp = malloc(NPHI*sizeof(double));
+  for (iphi=0; iphi<NPHI; iphi++) geom->phitmp[iphi]=sin( geom->phimin   + iphi  *geom->dphi );
+  for (itheta=0; itheta<NTHETA; itheta++) geom->thetatmp[itheta]=sin( geom->thetamin + itheta*geom->dtheta + geom->dtheta*.5);
+  for (ir=0; ir<NR; ir++) geom->rtmp[ir] = sin( ir*geom->dr );
+
+#pragma omp parallel for schedule(static) private(ir,itheta,iphi,ivpar,rval,thval,pval,vval)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+#pragma vector always
+#pragma ivdep
+	for (ir=0; ir<NR; ir++) {
+          rval  = geom->rtmp[ir];
+	  thval = geom->thetatmp[itheta];
+	  pval  = geom->phitmp[iphi];
+          vval  = 1.;
+	  FVAL(f,ir,itheta,iphi,ivpar) = rval * thval * pval * vval;
+	}
+      }
+    }
+  }
+  return 0;
+}
+EOF
+#+end_src
+
+=code_verif=, which verifies the validity of the results:
+#+begin_src ruby
+  code_verif = <<EOF
+int fn_verif(double *f, geom_t *geom) {
+  int ivpar, iphi, itheta, ir;
+  int64_t count, modulo;
+  double rval, thval, pval, vval;
+  double numres, exact;
+  modulo = NR*NTHETA*NPHI*NVPAR/10;
+  for (iphi=0; iphi<NPHI; iphi++) geom->phitmp[iphi]=sin( geom->phimin   + iphi  *geom->dphi );
+  for (itheta=0; itheta<NTHETA; itheta++) geom->thetatmp[itheta]=sin( geom->thetamin + itheta*geom->dtheta + geom->dtheta*.5);
+  for (ir=0; ir<NR; ir++) geom->rtmp[ir] = sin( ir*geom->dr +.5*geom->dr);
+
+#pragma omp parallel for schedule(static) private(ir,itheta,iphi,ivpar,count,rval,thval,pval,vval, \
+						  numres,exact)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+	for (ir=0; ir<NR; ir++) {
+          count=ir+NR*(itheta+NTHETA*(iphi+NPHI*ivpar));
+          rval  = geom->rtmp[ir];
+	  thval = geom->thetatmp[itheta];
+	  pval  = geom->phitmp[iphi];
+          vval  = 1.;
+
+          numres = FVAL(f,ir,itheta,iphi,ivpar);
+          exact  = rval * thval * pval * vval; 
+	    if (!(fabs(numres-exact) < 1.e-4)) {
+#pragma omp critical 
+	      {
+		printf( "ERROR! at %d %d %d %d, %.5e %.5e %.5e\\n",
+			ir,itheta,iphi,ivpar,numres,exact,numres-exact );
+		exit(2);
+	      }
+	    } else {
+	      if (count%modulo == 0) {
+#pragma omp critical 
+		{
+	//	  printf( "OK %d %d %d %d, %.5e %.5e %.5e\\n",
+//			  ir,itheta,iphi,ivpar,numres,exact,numres-exact );
+		}
+	      }
+	    }
+	}
+      }
+    }
+  }
+  return 0;
+}
+EOF
+#+end_src 
+
+We now declare the input and output variables =f=, =f0=, and
+=f1=. Notice while in the reference code these are of type =double=,
+in BOAST that type is called =Real=. These variables have more than
+one dimension, whose sizes are defined with =Dim=.
+
+#+begin_src ruby
+  f = Real( "f", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out)
+  f0 = Real( "f0", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :in)
+  f1 = Real( "f1", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out)
+#+end_src
+
+We also need a struct: =geom=. We specified this struct in the
+reference code, but that was in the C code. We need to provide an
+equivalent specification our script can access:
+
+#+begin_src ruby
+  geom = CStruct( "geom", :type_name => "geom_t", :members => [
+    Real( "thetamin"),
+    Real( "dtheta"),
+    Real( "phimin"),
+    Real( "dphi"),
+    Real( "rmin"),
+    Real( "dr"),
+    Real( "vparmin"),
+    Real( "dvpar"),
+    Real( "thetatmp", :dim => [Dim(NTHETA)]),
+    Real( "phitmp", :dim => [Dim(NPHI)]),
+    Real( "rtmp", :dim => [Dim(NR)])
+  ],
+  :dim => [Dim(1)])
+#+end_src
+
+Now that everything is in place we create one kernel for each
+function:
+
+=fn_init=
+#+begin_src ruby
+  p_init = Procedure("fn_init",[f,geom], :return => Int("a"))
+  
+  k_init = CKernel::new
+  k_init.procedure = p_init
+  get_output.print macro_ref
+  get_output.print init_ref
+#+end_src
+
+=fn_advec=
+#+begin_src ruby
+  p = Procedure("fn_advec",[f0,f1,geom], :return => Int("a"))
+  
+  k = CKernel::new
+  k.procedure = p
+  get_output.print macro_ref
+  get_output.print code_ref
+#+end_src
+
+=fn_verif=
+#+begin_src ruby
+  p_verif = Procedure("fn_verif",[f,geom], :return => Int("a"))
+  
+  k_verif = CKernel::new
+  k_verif.procedure = p_verif
+  get_output.print macro_ref
+  get_output.print code_verif
+#+end_src
+
+We pop the lang we defined before and return the kernels.
+
+#+begin_src ruby
+  pop_env(:lang)
+  return [k_init, k, k_verif]
+end
+#+end_src
+
+Now that the reference implementation is over We can start writing our
+kernel.
+
+We start by creating a new function, =generate_fn_advec= and defining
+the defaults for our parameters. Our parameters are:
+- =vector_pragmas= :: enables or disables the use of #pragma vector
+- =omp_num_threads= :: number of threads
+- =nontemporal= :: the use or not of #pragma vector nontemporal
+- =unroll= :: manual level of loop unrolling
+
+#+begin_src ruby
+def generate_fn_advec(options = {})
+  default_options = { :vector_pragmas => false, :omp_num_threads => nil, :nontemporal => true, :unroll => false }
+  options = default_options.merge( options )
+  p options
+#+end_src
+
+We declare what variables this kernel uses. They are:
+- =f0= :: double *
+- =f1= :: double *
+- =geom= :: struct 
+
+#+begin_src ruby
+  f0 = Real( "f0", :dim => [Dim(-DECNR,ALLOCSIZER-DECNR-1),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :inout, :align => 64)
+  f1 = Real( "f1", :dim => [Dim(-DECNR,ALLOCSIZER-DECNR-1),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out, :align => 64)
+  geom = CStruct( "geom", :type_name => "geom_t", :members => [
+    Real( "thetamin"),
+    Real( "dtheta"),
+    Real( "phimin"),
+    Real( "dphi"),
+    Real( "rmin"),
+    Real( "dr"),
+    Real( "vparmin"),
+    Real( "dvpar"),
+    Real( "thetatmp", :dim => [Dim(NTHETA)]),
+    Real( "phitmp", :dim => [Dim(NPHI)]),
+    Real( "rtmp", :dim => [Dim(NR)])
+  ],
+  :dim => [Dim(1)])
+#+end_src
+
+Build =#pragma vector=. This function allows the use of no =vector=
+pragma, =vector= =always=, and =vector= =always= and =nontemporal=.
+
+#+begin_src ruby
+  vector_pragmas = lambda {
+    if options[:vector_pragmas] then
+      pr Pragma(:vector, "always")
+      pr Pragma(:vector, "nontemporal") if options[:nontemporal]
+    end
+  }
+#+end_src
+
+Now we create the function using the different combinations of
+parameters. Notice the use of =options[:NAME]= to generate different
+code depending on the parameters being tested.
+
+#+begin_src ruby
+  p = Procedure("fn_advec",[f0,f1,geom], :return => Int("a")) {
+    ivpar = Int(:ivpar)
+    iphi = Int(:iphi)
+    itheta = Int(:itheta)
+    ir = Int(:ir)
+    decl ivpar, iphi, itheta, ir
+    numres = Real(:numres)
+    posx = Real(:posx)
+    decl numres, posx
+    coefs = (0..3).collect { |i|
+      Real("coef#{i}")
+    }
+    decl *coefs
+    pr OpenMP::Parallel( :private => [ir,itheta,iphi,ivpar,numres,posx]+coefs, :num_threads => options[:omp_num_threads] ) {
+    pr OpenMP::For( :schedule => "static", :collapse => 3 )
+    pr For(ivpar, 0, NVPAR-1) {
+      pr For(iphi, 0, NPHI-1) {
+        pr For(itheta, 0, NTHETA-1) {
+          for1 = For(ir, 0, DECNR-1) {
+            pr f0[ir-DECNR,itheta,iphi,ivpar] === f0[ir+NR-DECNR,itheta,iphi,ivpar]
+          }
+          for2 = For(ir, 0, DECNR-1) {
+            pr f0[ir+NR,itheta,iphi,ivpar] === f0[ir,itheta,iphi,ivpar]
+          }
+          if options[:unroll] then
+            pr for1.unroll
+            pr for2.unroll
+          else
+            vector_pragmas.call
+            pr for1
+            vector_pragmas.call
+            pr for2
+          end
+          vector_pragmas.call
+          pr For(ir, 0, NR-1) {
+            pr posx === 1.5
+            pr f1[ir,itheta,iphi,ivpar] ===
+              (-1.0/6.0).to_var * (posx-1.0) * (posx-2.0) * (posx-3.0) * f0[ir-1+0,itheta,iphi,ivpar] +
+              (1.0/2.0).to_var  * (posx)     * (posx-2.0) * (posx-3.0) * f0[ir-1+1,itheta,iphi,ivpar] +
+              (-1.0/2.0).to_var * (posx)     * (posx-1.0) * (posx-3.0) * f0[ir-1+2,itheta,iphi,ivpar] +
+              (1.0/6.0).to_var  * (posx)     * (posx-1.0) * (posx-2.0) * f0[ir-1+3,itheta,iphi,ivpar]
+          }
+        }
+      }
+    }
+    }
+    pr Int(:a) === 0
+  }
+#+end_src
+
+Now that the code is finished, we create a kernel and return.
+
+#+begin_src ruby
+  k = CKernel::new
+  k.procedure = p
+  pr p
+  return k
+ end
+#+end_src
+
+We will repeat the kernel 32 times, and start arrays at 0.
+
+#+begin_src ruby
+nbrepeat = 32
+
+set_array_start(0)
+#+end_src
+
+Compile the reference code.
+
+#+begin_src ruby
+k_init, k_ref, k_verif = generate_reference
+puts k_ref
+k_init.build(:OPENMP => true)
+
+k_verif.build(:OPENMP => true)
+
+k_ref.build(:OPENMP => true)
+#+end_src
+
+Create input data.
+
+#+begin_src ruby
+fn = ANArray::float(64, ALLOCSIZER*NTHETA*NPHI*NVPAR)
+fnp1 = ANArray::float(64, ALLOCSIZER*NTHETA*NPHI*NVPAR)
+fnp1_ref = ANArray::float(64, ALLOCSIZER*NTHETA*NPHI*NVPAR)
+
+geo = NArray::float(11)
+#+end_src
+
+Execute the reference implementation and store the results.
+
+#+begin_src ruby
+k_init.run(fn, geo)
+stats = []
+nbrepeat.times {
+  stats.push k_ref.run(fn, fnp1_ref, geo)[:duration]
+}
+
+p stats.sort!
+
+stats = k_verif.run(fnp1_ref, geo)
+#+end_src
+
+Specify the values for each of our optimization parameters.
+
+#+begin_src ruby
+opt_space = OptimizationSpace::new( :vector_pragmas => [ true, false ],
+                                    :omp_num_threads => 1..6,
+                                    :nontemporal => [true, false],
+                                    :unroll => [true, false] )
+#+end_src
+
+Run the different implementation versions. They will be run out of
+order and using all combinations of parameters.
+
+#+begin_src ruby
+optimizer = BruteForceOptimizer::new(opt_space, :randomize => true)
+puts optimizer.optimize { |options|
+  k = generate_fn_advec(options)
+#  puts k
+  k.build(:OPENMP => true)
+
+  stats = []
+  nbrepeat.times {
+    stats.push k.run(fn, fnp1, geo)[:duration]
+  }
+#+end_src
+
+Compare against the reference results to be sure we obtained valid
+results.
+
+#+begin_src ruby
+  diff = (fnp1 - fnp1_ref).abs
+  puts diff.max
+  #k_verif.run(fnp1, geo)
+#+end_src
+
+Of all the 32 replications, output the one with the lowest execution
+time for this combination of parameters.
+
+#+begin_src ruby
+
+  best = stats.sort.first
+  puts best
+  best
+}
+#+end_src
+** Complete BOAST Code
+#+begin_src C
+require 'BOAST'
+include BOAST
+
+NR=128
+NTHETA=128
+NVPAR=32
+NPHI=32
+DECNR=8
+ALLOCSIZER=(2*DECNR+NR)
+
+def generate_reference()
+  push_env( :lang => C )
+  macro_ref = <<EOF
+#ifndef NBREPEAT
+#define NBREPEAT 2
+#endif
+#ifndef NR
+#define NR 128
+#endif
+#ifndef NTHETA
+#define NTHETA 128
+#endif
+#ifndef NVPAR
+#define NVPAR 32
+#endif
+#ifndef NPHI
+#define NPHI 32
+#endif
+
+#define DECNR 8
+#define ALLOCSIZER (2*DECNR+NR)
+  
+#define FVAL(f,i1,i2,i3,i4) \
+ f[DECNR+i1+ALLOCSIZER*(i2+NTHETA*(i3+NPHI*(i4)))]
+
+typedef struct {
+  double thetamin, dtheta;
+  double phimin, dphi;
+  double rmin, dr;
+  double vparmin, dvpar;
+  double *thetatmp;
+  double *phitmp;
+  double *rtmp;
+} geom_t;
+EOF
+  code_ref= <<EOF
+int fn_advec(double *f0, double *f1, geom_t *geom) {
+  int ivpar, iphi, itheta, ir;
+  double numres, posx;
+  double coef0, coef1, coef2, coef3;
+
+  __assume_aligned(f0, 64);
+  __assume_aligned(f1, 64);
+
+#pragma omp parallel private(ir,itheta,iphi,ivpar, \
+			     numres,coef0,coef1,coef2,coef3,posx)
+#pragma omp for schedule(static) collapse(3)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,ir-DECNR,itheta,iphi,ivpar) = FVAL(f0,NR-DECNR+ir,itheta,iphi,ivpar);
+	}
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<DECNR; ir++) {
+	  FVAL(f0,NR+ir,itheta,iphi,ivpar) = FVAL(f0,ir,itheta,iphi,ivpar);
+	}
+
+#pragma vector always
+#pragma vector nontemporal
+	for (ir=0; ir<NR; ir++) {
+	  posx = 1.5;
+
+	  FVAL(f1,ir,itheta,iphi,ivpar) = 
+	    -1./6. * (posx-1.) * (posx-2.) * (posx-3.) * 
+	    FVAL(f0,ir-1+0,itheta,iphi,ivpar) +
+	    1./2. * (posx)    * (posx-2.) * (posx-3.) *
+	    FVAL(f0,ir-1+1,itheta,iphi,ivpar) + 
+	    -1./2. * (posx)    * (posx-1.) * (posx-3.) *
+	    FVAL(f0,ir-1+2,itheta,iphi,ivpar) +
+	    1./6. * (posx)    * (posx-1.) * (posx-2.) *
+	    FVAL(f0,ir-1+3,itheta,iphi,ivpar);
+	}
+      }
+    }
+  }
+
+  return 0;
+
+}
+EOF
+  init_ref = <<EOF
+int fn_init(double *f, geom_t *geom) {
+  int ivpar, iphi, itheta,ir;
+  double rval, thval, pval, vval;
+  geom->rtmp = malloc(NR*sizeof(double));
+  geom->thetatmp = malloc(NTHETA*sizeof(double));
+  geom->phitmp = malloc(NPHI*sizeof(double));
+  for (iphi=0; iphi<NPHI; iphi++) geom->phitmp[iphi]=sin( geom->phimin   + iphi  *geom->dphi );
+  for (itheta=0; itheta<NTHETA; itheta++) geom->thetatmp[itheta]=sin( geom->thetamin + itheta*geom->dtheta + geom->dtheta*.5);
+  for (ir=0; ir<NR; ir++) geom->rtmp[ir] = sin( ir*geom->dr );
+
+#pragma omp parallel for schedule(static) private(ir,itheta,iphi,ivpar,rval,thval,pval,vval)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+#pragma vector always
+#pragma ivdep
+	for (ir=0; ir<NR; ir++) {
+          rval  = geom->rtmp[ir];
+	  thval = geom->thetatmp[itheta];
+	  pval  = geom->phitmp[iphi];
+          vval  = 1.;
+	  FVAL(f,ir,itheta,iphi,ivpar) = rval * thval * pval * vval;
+	}
+      }
+    }
+  }
+  return 0;
+}
+EOF
+  code_verif = <<EOF
+int fn_verif(double *f, geom_t *geom) {
+  int ivpar, iphi, itheta, ir;
+  int64_t count,lagrange1d.org modulo;
+  double rval, thval, pval, vval;
+  double numres, exact;
+  modulo = NR*NTHETA*NPHI*NVPAR/10;
+  for (iphi=0; iphi<NPHI; iphi++) geom->phitmp[iphi]=sin( geom->phimin   + iphi  *geom->dphi );
+  for (itheta=0; itheta<NTHETA; itheta++) geom->thetatmp[itheta]=sin( geom->thetamin + itheta*geom->dtheta + geom->dtheta*.5);
+  for (ir=0; ir<NR; ir++) geom->rtmp[ir] = sin( ir*geom->dr +.5*geom->dr);
+
+#pragma omp parallel for schedule(static) private(ir,itheta,iphi,ivpar,count,rval,thval,pval,vval, \
+						  numres,exact)
+  for (ivpar=0; ivpar<NVPAR; ivpar++) {
+    for (iphi=0; iphi<NPHI; iphi++) {
+      for (itheta=0; itheta<NTHETA; itheta++) {
+	for (ir=0; ir<NR; ir++) {
+          count=ir+NR*(itheta+NTHETA*(iphi+NPHI*ivpar));
+          rval  = geom->rtmp[ir];
+	  thval = geom->thetatmp[itheta];
+	  pval  = geom->phitmp[iphi];
+          vval  = 1.;
+
+          numres = FVAL(f,ir,itheta,iphi,ivpar);
+          exact  = rval * thval * pval * vval; 
+	    if (!(fabs(numres-exact) < 1.e-4)) {
+#pragma omp critical 
+	      {
+		printf( "ERROR! at %d %d %d %d, %.5e %.5e %.5e\\n",
+			ir,itheta,iphi,ivpar,numres,exact,numres-exact );
+		exit(2);
+	      }
+	    } else {
+	      if (count%modulo == 0) {
+#pragma omp critical 
+		{
+	//	  printf( "OK %d %d %d %d, %.5e %.5e %.5e\\n",
+//			  ir,itheta,iphi,ivpar,numres,exact,numres-exact );
+		}
+	      }
+	    }
+	}
+      }
+    }
+  }
+  return 0;
+}
+EOF
+  f = Real( "f", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out)
+  
+  f0 = Real( "f0", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :in)
+  f1 = Real( "f1", :dim => [Dim(ALLOCSIZER),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out)
+  geom = CStruct( "geom", :type_name => "geom_t", :members => [
+    Real( "thetamin"),
+    Real( "dtheta"),
+    Real( "phimin"),
+    Real( "dphi"),
+    Real( "rmin"),
+    Real( "dr"),
+    Real( "vparmin"),
+    Real( "dvpar"),
+    Real( "thetatmp", :dim => [Dim(NTHETA)]),
+    Real( "phitmp", :dim => [Dim(NPHI)]),
+    Real( "rtmp", :dim => [Dim(NR)])
+  ],
+  :dim => [Dim(1)])
+   
+  File::open("protolag1d.c") { |f|
+    source_ref = f.read
+  }
+  
+  
+  p_init = Procedure("fn_init",[f,geom], :return => Int("a"))
+  
+  k_init = CKernel::new
+  k_init.procedure = p_init
+  get_output.print macro_ref
+  get_output.print init_ref
+  
+  p = Procedure("fn_advec",[f0,f1,geom], :return => Int("a"))
+  
+  k = CKernel::new
+  k.procedure = p
+  get_output.print macro_ref
+  get_output.print code_ref
+  
+  p_verif = Procedure("fn_verif",[f,geom], :return => Int("a"))
+  
+  k_verif = CKernel::new
+  k_verif.procedure = p_verif
+  get_output.print macro_ref
+  get_output.print code_verif
+  pop_env(:lang)
+  return [k_init, k, k_verif]
+end
+
+def generate_fn_advec(options = {})
+  default_options = { :vector_pragmas => false, :omp_num_threads => nil, :nontemporal => true, :unroll => false }
+  options = default_options.merge( options )
+  p options
+  f0 = Real( "f0", :dim => [Dim(-DECNR,ALLOCSIZER-DECNR-1),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :inout, :align => 64)
+  f1 = Real( "f1", :dim => [Dim(-DECNR,ALLOCSIZER-DECNR-1),Dim(NTHETA),Dim(NPHI),Dim(NVPAR)], :dir => :out, :align => 64)
+  geom = CStruct( "geom", :type_name => "geom_t", :members => [
+    Real( "thetamin"),
+    Real( "dtheta"),
+    Real( "phimin"),
+    Real( "dphi"),
+    Real( "rmin"),
+    Real( "dr"),
+    Real( "vparmin"),
+    Real( "dvpar"),
+    Real( "thetatmp", :dim => [Dim(NTHETA)]),
+    Real( "phitmp", :dim => [Dim(NPHI)]),
+    Real( "rtmp", :dim => [Dim(NR)])
+  ],
+  :dim => [Dim(1)])
+
+  vector_pragmas = lambda {
+    if options[:vector_pragmas] then
+      pr Pragma(:vector, "always")
+      pr Pragma(:vector, "nontemporal") if options[:nontemporal]
+    end
+  }
+
+  p = Procedure("fn_advec",[f0,f1,geom], :return => Int("a")) {
+    ivpar = Int(:ivpar)
+    iphi = Int(:iphi)
+    itheta = Int(:itheta)
+    ir = Int(:ir)
+    decl ivpar, iphi, itheta, ir
+    numres = Real(:numres)
+    posx = Real(:posx)
+    decl numres, posx
+    coefs = (0..3).collect { |i|
+      Real("coef#{i}")
+    }
+    decl *coefs
+    pr OpenMP::Parallel( :private => [ir,itheta,iphi,ivpar,numres,posx]+coefs, :num_threads => options[:omp_num_threads] ) {
+    pr OpenMP::For( :schedule => "static", :collapse => 3 )
+    pr For(ivpar, 0, NVPAR-1) {
+      pr For(iphi, 0, NPHI-1) {
+        pr For(itheta, 0, NTHETA-1) {
+          for1 = For(ir, 0, DECNR-1) {
+            pr f0[ir-DECNR,itheta,iphi,ivpar] === f0[ir+NR-DECNR,itheta,iphi,ivpar]
+          }
+          for2 = For(ir, 0, DECNR-1) {
+            pr f0[ir+NR,itheta,iphi,ivpar] === f0[ir,itheta,iphi,ivpar]
+          }
+          if options[:unroll] then
+            pr for1.unroll
+            pr for2.unroll
+          else
+            vector_pragmas.call
+            pr for1
+            vector_pragmas.call
+            pr for2
+          end
+          vector_pragmas.call
+          pr For(ir, 0, NR-1) {
+            pr posx === 1.5
+            pr f1[ir,itheta,iphi,ivpar] ===
+              (-1.0/6.0).to_var * (posx-1.0) * (posx-2.0) * (posx-3.0) * f0[ir-1+0,itheta,iphi,ivpar] +
+              (1.0/2.0).to_var  * (posx)     * (posx-2.0) * (posx-3.0) * f0[ir-1+1,itheta,iphi,ivpar] +
+              (-1.0/2.0).to_var * (posx)     * (posx-1.0) * (posx-3.0) * f0[ir-1+2,itheta,iphi,ivpar] +
+              (1.0/6.0).to_var  * (posx)     * (posx-1.0) * (posx-2.0) * f0[ir-1+3,itheta,iphi,ivpar]
+          }
+        }
+      }
+    }
+    }
+    pr Int(:a) === 0
+  }
+  k = CKernel::new
+  k.procedure = p
+  pr p
+  return k
+ end
+
+nbrepeat = 32
+
+set_array_start(0)
+
+k_init, k_ref, k_verif = generate_reference
+puts k_ref
+k_init.build(:OPENMP => true)
+
+k_verif.build(:OPENMP => true)
+
+k_ref.build(:OPENMP => true)
+
+fn = ANArray::float(64, ALLOCSIZER*NTHETA*NPHI*NVPAR)
+fnp1 = ANArray::float(64, ALLOCSIZER*NTHETA*NPHI*NVPAR)
+fnp1_ref = ANArray::float(64, ALLOCSIZER*NTHETA*NPHI*NVPAR)
+
+geo = NArray::float(11)
+
+k_init.run(fn, geo)
+stats = []
+nbrepeat.times {
+  stats.push k_ref.run(fn, fnp1_ref, geo)[:duration]
+}
+
+p stats.sort!
+
+stats = k_verif.run(fnp1_ref, geo)
+
+opt_space = OptimizationSpace::new( :vector_pragmas => [ true, false ],
+                                    :omp_num_threads => 1..6,
+                                    :nontemporal => [true, false],
+                                    :unroll => [true, false] )
+
+optimizer = BruteForceOptimizer::new(opt_space, :randomize => true)
+puts optimizer.optimize { |options|
+  k = generate_fn_advec(options)
+#  puts k
+  k.build(:OPENMP => true)
+
+  stats = []
+  nbrepeat.times {
+    stats.push k.run(fn, fnp1, geo)[:duration]
+  }
+  diff = (fnp1 - fnp1_ref).abs
+  puts diff.max
+  #k_verif.run(fnp1, geo)
+
+  best = stats.sort.first
+  puts best
+  best
+}
+#+end_src
+** Results
+
+#+begin_src R :session :results output graphics :file img/lagrange1d-holly.pdf :exports none :width 10 :height 10
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d-holly.csv')
+d$time = 1000 * d$time
+d$energy = d$pkg
+#d$vector = ifelse(d$vector, 'vector', ifelse(d$nontemporal, 'nontemporal', 'none'))
+d$name = sprintf('%s-%s-%s-%s',d$vector,d$nontemporal,d$unroll,d$nthreads)
+s = ddply(d, .(name), summarize, time=min(time), energy=mean(energy))
+d=s
+p = ggplot(d, aes(x=energy, y=time, color=name))+geom_point()
+p = p + theme_bw() + theme(legend.position='none')
+p = p + labs(x='Energy (J)', y='Time (ms)')
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[file:img/lagrange1d-holly.pdf]]
