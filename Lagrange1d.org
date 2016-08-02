@@ -1287,6 +1287,22 @@ puts optimizer.optimize { |options|
 }
 #+end_src
 ** Experiments
+*** auxiliary functions                                          :noexport:
+#+begin_src R :session :results none :outputs none
+remove_outliers=function(d, bycol, percent){
+  if(missing(bycol))
+    bycol = 'name'
+  if(missing(percent))
+    percent = .95
+  e = NULL
+  for(x in unique(d[[bycol]])){
+    f = d[d[[bycol]]==x,]
+    q = quantile(f$time, percent)
+    e = rbind(e, f[f$time < q[1],])
+  }
+  return(e)
+}
+#+end_src
 *** node007
 **** Machine
 - node007 of mesocentre Aix-Marseille Université
@@ -1533,20 +1549,6 @@ most efficient kernels:
 library('ggplot2')
 library('plyr')
 library('gridExtra')
-remove_outliers=function(d, bycol, percent){
-  if(missing(bycol))
-    bycol = 'name'
-  if(missing(percent))
-    percent = .95
-  e = NULL
-  for(x in unique(d[[bycol]])){
-    f = d[d[[bycol]]==x,]
-    q = quantile(f$time, percent)
-    e = rbind(e, f[f$time < q[1],])
-  }
-  return(e)
-}
-
 
 d = read.csv('data/lagrange1d/laptop.csv')
 d$energy = d$pkg
