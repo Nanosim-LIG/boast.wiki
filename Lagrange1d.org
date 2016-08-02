@@ -1292,7 +1292,7 @@ puts optimizer.optimize { |options|
 - node007 of mesocentre Aix-Marseille Université
 - Westmere
 
-[[./img/lagrange1d/node007-topology.png]]
+[[img/lagrange1d/node007-topology.png]]
 
 #+begin_example
 [bulldog@node008 ~]$ lscpu 
