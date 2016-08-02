@@ -1286,12 +1286,117 @@ puts optimizer.optimize { |options|
   best
 }
 #+end_src
+** Experiments
+*** node007
+**** Machine
+- node007 of mesocentre Aix-Marseille Université
+- Westmere
 
-#+begin_src R :session :results output graphics :file img/lagrange1d-holly.pdf :exports none :width 10 :height 10
+[[./img/lagrange1d/node007-topology.png]]
+
+#+begin_example
+[bulldog@node008 ~]$ lscpu 
+Architecture:          x86_64
+CPU op-mode(s):        32-bit, 64-bit
+Byte Order:            Little Endian
+CPU(s):                24
+On-line CPU(s) list:   0-11
+Off-line CPU(s) list:  12-23
+Thread(s) per core:    1
+Core(s) per socket:    6
+Socket(s):             2
+NUMA node(s):          2
+Vendor ID:             GenuineIntel
+CPU family:            6
+Model:                 44
+Stepping:              2
+CPU MHz:               3066.815
+BogoMIPS:              6133.14
+Virtualization:        VT-x
+L1d cache:             32K
+L1i cache:             32K
+L2 cache:              256K
+L3 cache:              12288K
+NUMA node0 CPU(s):     0-5
+NUMA node1 CPU(s):     6-11
+#+end_example
+**** Results
+- NUMA
+Let's verify the effect of memory placement on the kernel:
+
+#+begin_src R :session :results output graphics :file img/lagrange1d/node007-1.png :exports results :width 400 :height 400
 library('ggplot2')
 library('plyr')
-d = read.csv('data/lagrange1d-holly.csv')
-d$time = 1000 * d$time
+library('directlabels')
+d = read.csv('data/lagrange1d/node007.csv')
+d = d[d$nthreads <= 6,]
+d = d[d$nthreads == 5,]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s-%s-%s',d$numa,d$vector,d$nontemporal,d$unroll,d$nthreads)
+s = ddply(d, .(name,numa), summarize, time=min(time))
+d=s
+p = ggplot(d, aes(x=name, y=time, color=numa))+geom_jitter()
+p = p + theme_bw() + theme(panel.grid.major=element_blank())
+p = p + labs(x='Version', y='Time (s)')
+p = p + scale_y_continuous(breaks=.001*1:100)
+p = p + scale_x_discrete(breaks=NULL)
+p = direct.label(p)
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[file:img/lagrange1d/node007-1.png]]
+
+As the figure shows, for this kernel interleave is the best of the
+tested NUMA policies. All figures below use this policy.
+
+- Speedup
+#+begin_src R :session :results output graphics :file img/lagrange1d/node007-2.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d/node007.csv')
+d = d[as.character(d$numa)==' interleave=all',]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s',d$vector,d$nontemporal,d$unroll)
+s = ddply(d, .(name,nthreads), summarize, time=min(time))
+s$speedup=mean(s[s$nthreads==1,]$time)/s$time
+d=s
+p = ggplot(d, aes(x=nthreads, y=speedup, color=name))+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Threads', y='Speedup')
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[file:img/lagrange1d/node007-2.png]]
+
+There is a small speedup up to 8 threads.
+
+- Other Parameters
+#+begin_src R :session :results output graphics :file img/lagrange1d/node007-3.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d/node007.csv')
+for( x in c('vector','nontemporal','unroll'))
+  d[[x]] = (sub('^\\s*','',as.character(d[[x]])))
+d = d[d$nthreads == 8,]
+d = d[as.character(d$numa)==' interleave=all',]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s',
+  ifelse(as.logical(d$vector),'vector',''),
+  ifelse(as.logical(d$nontemporal),'nontemporal',''),
+  ifelse(as.logical(d$unroll), 'unroll', ''))
+s = ddply(d, .(name), summarize, time=min(time))
+p = ggplot(d, aes(x=name, y=time, color=name))+geom_boxplot()+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Version', y='Time (s)')
+p = p + scale_y_continuous(limits=c(.014,NA),breaks=.001*1:100)
+p=p+theme(axis.text.x = element_text(angle = 30, hjust = 1))
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[file:img/lagrange1d/node007-3.png]]
 *** Energy Consumption
 **** Machine
 Laptop
