@@ -1469,13 +1469,14 @@ library('plyr')
 d = read.csv('data/lagrange1d/parapluie-13.csv')
 for( x in c('vector','nontemporal','unroll'))
   d[[x]] = (sub('^\\s*','',as.character(d[[x]])))
-d = d[d$nthreads == 8,]
+d = d[d$nthreads == 16,]
 d = d[as.character(d$numa)==' interleave=all',]
 d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s-%s-%s',
   ifelse(as.logical(d$vector),'vector',''),
   ifelse(as.logical(d$nontemporal),'nontemporal',''),
   ifelse(as.logical(d$unroll), 'unroll', ''))
+d = remove_outliers(d)
 s = ddply(d, .(name), summarize, time=min(time))
 p = ggplot(d, aes(x=name, y=time, color=name))+geom_boxplot()+geom_jitter()
 p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
