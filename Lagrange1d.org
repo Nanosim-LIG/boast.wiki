@@ -1397,6 +1397,81 @@ plot(p)
 
 #+RESULTS:
 [[img/lagrange1d/node007-3.png]]
+*** parapluie
+**** Machine
+parapluie of Grid5000
+**** Results
+- NUMA
+#+begin_src R :session :results output graphics :file img/lagrange1d/parapluie-1.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+library('directlabels')
+d = read.csv('data/lagrange1d/parapluie-13.csv')
+d = d[d$nthreads <= 6,]
+d = d[d$nthreads == 5,]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s-%s-%s',d$numa,d$vector,d$nontemporal,d$unroll,d$nthreads)
+s = ddply(d, .(name,numa), summarize, time=min(time))
+d=s
+p = ggplot(d, aes(x=name, y=time, color=numa))+geom_jitter()
+p = p + theme_bw() + theme(panel.grid.major=element_blank())
+p = p + labs(x='Version', y='Time (s)')
+p = p + scale_y_continuous(breaks=.001*1:100)
+p = p + scale_x_discrete(breaks=NULL)
+p = direct.label(p)
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[img/lagrange1d/parapluie-1.png]]
+
+- Speedup-
+#+begin_src R :session :results output graphics :file img/lagrange1d/parapluie-2.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d/parapluie-13.csv')
+d = d[as.character(d$numa)==' interleave=all',]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s',d$vector,d$nontemporal,d$unroll)
+s = ddply(d, .(name,nthreads), summarize, time=min(time))
+s$speedup=mean(s[s$nthreads==1,]$time)/s$time
+d=s
+p = ggplot(d, aes(x=nthreads, y=speedup, color=name))+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Threads', y='Speedup')
+p = p + scale_y_continuous(breaks=1:100)
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[img/lagrange1d/parapluie-2.png]]
+
+- Other parameters
+#+begin_src R :session :results output graphics :file img/lagrange1d/parapluie-3.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d/parapluie-13.csv')
+for( x in c('vector','nontemporal','unroll'))
+  d[[x]] = (sub('^\\s*','',as.character(d[[x]])))
+d = d[d$nthreads == 8,]
+d = d[as.character(d$numa)==' interleave=all',]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s',
+  ifelse(as.logical(d$vector),'vector',''),
+  ifelse(as.logical(d$nontemporal),'nontemporal',''),
+  ifelse(as.logical(d$unroll), 'unroll', ''))
+s = ddply(d, .(name), summarize, time=min(time))
+p = ggplot(d, aes(x=name, y=time, color=name))+geom_boxplot()+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Version', y='Time (s)')
+#p = p + scale_y_continuous(limits=c(.014,NA),breaks=.001*1:100)
+p=p+theme(axis.text.x = element_text(angle = 30, hjust = 1))
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[img/lagrange1d/parapluie-3.png]]
+
 *** Energy Consumption
 **** Machine
 Laptop
