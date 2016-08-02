@@ -1345,7 +1345,7 @@ plot(p)
 #+end_src
 
 #+RESULTS:
-[[file:img/lagrange1d/node007-1.png]]
+[[img/lagrange1d/node007-1.png]]
 
 As the figure shows, for this kernel interleave is the best of the
 tested NUMA policies. All figures below use this policy.
@@ -1368,7 +1368,7 @@ plot(p)
 #+end_src
 
 #+RESULTS:
-[[file:img/lagrange1d/node007-2.png]]
+[[img/lagrange1d/node007-2.png]]
 
 There is a small speedup up to 8 threads.
 
@@ -1396,12 +1396,12 @@ plot(p)
 #+end_src
 
 #+RESULTS:
-[[file:img/lagrange1d/node007-3.png]]
+[[img/lagrange1d/node007-3.png]]
 *** Energy Consumption
 **** Machine
 Laptop
 
-[[./img/lagrange1d/laptop-topology.png]]
+[[img/lagrange1d/laptop-topology.png]]
 #+begin_example
 Architecture:          x86_64
 CPU op-mode(s):        32-bit, 64-bit
@@ -1448,7 +1448,7 @@ plot(p)
 #+end_src
 
 #+RESULTS:
-[[file:img/lagrange1d/laptop.png]]
+[[img/lagrange1d/laptop.png]]
 
 
 Execution time and energy consumption for the three fastest and three
@@ -1502,5 +1502,5 @@ grid.arrange(p,q,ncol=1)
 #+end_src
 
 #+RESULTS:
-[[file:img/lagrange1d/laptop-small.png]]
+[[img/lagrange1d/laptop-small.png]]
 
