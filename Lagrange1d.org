@@ -1424,7 +1424,7 @@ parapluie of Grid5000
 library('ggplot2')
 library('plyr')
 library('directlabels')
-d = read.csv('data/lagrange1d/parapluie-ref.csv')
+d = read.csv('data/lagrange1d/parapluie.csv')
 d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s-%s-%s-%s-%s',d$numa,d$vector,d$nontemporal,d$unroll,d$nthreads)
 s = ddply(d, .(name,numa), summarize, time=min(time))
@@ -1445,17 +1445,22 @@ plot(p)
 #+begin_src R :session :results output graphics :file img/lagrange1d/parapluie-2.png :exports results :width 400 :height 400
 library('ggplot2')
 library('plyr')
-d = read.csv('data/lagrange1d/parapluie-13.csv')
+d = read.csv('data/lagrange1d/parapluie.csv')
 d = d[as.character(d$numa)==' interleave=all',]
 d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s-%s-%s',d$vector,d$nontemporal,d$unroll)
-s = ddply(d, .(name,nthreads), summarize, time=min(time))
+ref=d[as.character(d$type)==' reference',]
+ref=ddply(ref, .(nthreads), summarize, time=min(time))
+d=d[as.character(d$type)!=' reference',]
+s = ddply(d, .(name,nthreads,numa), summarize, time=min(time))
 s$speedup=mean(s[s$nthreads==1,]$time)/s$time
+#for(x in unique(s$nthreads)) # speedup against reference
+#  s[s$nthreads==x,]$speedup = ref[ref$nthreads==x,]$time / s[s$nthreads==x,]$time
 d=s
 p = ggplot(d, aes(x=nthreads, y=speedup, color=name))+geom_jitter()
 p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
 p = p + labs(x='Threads', y='Speedup')
-p = p + scale_y_continuous(breaks=1:100)
+p = p + scale_y_continuous(breaks=1:10)
 plot(p)
 #+end_src
 
@@ -1466,7 +1471,7 @@ plot(p)
 #+begin_src R :session :results output graphics :file img/lagrange1d/parapluie-3.png :exports results :width 400 :height 400
 library('ggplot2')
 library('plyr')
-d = read.csv('data/lagrange1d/parapluie-13.csv')
+d = read.csv('data/lagrange1d/parapluie.csv')
 for( x in c('vector','nontemporal','unroll'))
   d[[x]] = (sub('^\\s*','',as.character(d[[x]])))
 d = d[d$nthreads == 16,]
