@@ -1345,7 +1345,6 @@ library('ggplot2')
 library('plyr')
 library('directlabels')
 d = read.csv('data/lagrange1d/node007.csv')
-d = d[d$nthreads <= 6,]
 d = d[d$nthreads == 5,]
 d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s-%s-%s-%s-%s',d$numa,d$vector,d$nontemporal,d$unroll,d$nthreads)
