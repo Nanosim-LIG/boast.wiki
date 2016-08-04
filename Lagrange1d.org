@@ -1424,9 +1424,7 @@ parapluie of Grid5000
 library('ggplot2')
 library('plyr')
 library('directlabels')
-d = read.csv('data/lagrange1d/parapluie-13.csv')
-d = d[d$nthreads <= 6,]
-d = d[d$nthreads == 5,]
+d = read.csv('data/lagrange1d/parapluie-ref.csv')
 d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s-%s-%s-%s-%s',d$numa,d$vector,d$nontemporal,d$unroll,d$nthreads)
 s = ddply(d, .(name,numa), summarize, time=min(time))
@@ -1434,7 +1432,7 @@ d=s
 p = ggplot(d, aes(x=name, y=time, color=numa))+geom_jitter()
 p = p + theme_bw() + theme(panel.grid.major=element_blank())
 p = p + labs(x='Version', y='Time (s)')
-p = p + scale_y_continuous(breaks=.001*1:100)
+p = p + scale_y_continuous(breaks=.01*1:100)
 p = p + scale_x_discrete(breaks=NULL)
 p = direct.label(p)
 plot(p)
