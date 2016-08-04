@@ -1538,7 +1538,7 @@ plot(p)
 #+end_src
 
 #+RESULTS:
-[[file:img/lagrange1d/octodroid-1.png]]
+[[img/lagrange1d/octodroid-1.png]]
 
 - Other parameters
 #+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-2.png :exports results :width 400 :height 400
@@ -1564,7 +1564,7 @@ plot(p)
 #+end_src
 
 #+RESULTS:
-[[file:img/lagrange1d/octodroid-2.png]]
+[[img/lagrange1d/octodroid-2.png]]
 *** Energy Consumption
 **** Machine
 Laptop
