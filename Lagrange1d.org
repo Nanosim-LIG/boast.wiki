@@ -1499,7 +1499,7 @@ plot(p)
 **** Machine
 Node of the octodroid cluster on Mont-Blanc
 
-[[img/lagrange1d/octodroid-1.pdf]]
+[[img/octodroid-topology.png]]
 
 #+begin_example
 Architecture:          armv7l
