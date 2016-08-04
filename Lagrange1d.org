@@ -1494,6 +1494,77 @@ plot(p)
 #+RESULTS:
 [[img/lagrange1d/parapluie-3.png]]
 
+
+*** octodroid-1
+**** Machine
+Node of the octodroid cluster on Mont-Blanc
+
+[[img/lagrange1d/octodroid-1.pdf]]
+
+#+begin_example
+Architecture:          armv7l
+Byte Order:            Little Endian
+CPU(s):                8
+On-line CPU(s) list:   0-7
+Thread(s) per core:    1
+Core(s) per socket:    4
+Socket(s):             2
+Model name:            ARMv7 Processor rev 3 (v7l)
+CPU max MHz:           1400.0000
+CPU min MHz:           200.0000
+#+end_example
+**** Results
+- Speedup-
+#+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-1.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d/octodroid.csv')
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s',d$vector,d$nontemporal,d$unroll)
+d = remove_outliers(d)
+#ref=d[as.character(d$type)==' reference',]
+ref=ddply(ref, .(nthreads), summarize, time=min(time))
+#d=d[as.character(d$type)!=' reference',]
+s = ddply(d, .(name,nthreads), summarize, time=min(time))
+s$speedup=mean(s[s$nthreads==1,]$time)/s$time
+#for(x in unique(s$nthreads)) # speedup against reference
+#  s[s$nthreads==x,]$speedup = ref[ref$nthreads==x,]$time / s[s$nthreads==x,]$time
+d=s
+p = ggplot(d, aes(x=nthreads, y=speedup, color=name))+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Threads', y='Speedup')
+p = p + scale_y_continuous(breaks=.1*1:100)
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[file:img/lagrange1d/octodroid-1.png]]
+
+- Other parameters
+#+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-2.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d/octodroid.csv')
+for( x in c('vector','nontemporal','unroll'))
+  d[[x]] = (sub('^\\s*','',as.character(d[[x]])))
+d = d[d$nthreads == 8,]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s',
+  ifelse(as.logical(d$vector),'vector',''),
+  ifelse(as.logical(d$nontemporal),'nontemporal',''),
+  ifelse(as.logical(d$unroll), 'unroll', ''))
+d = remove_outliers(d)
+s = ddply(d, .(name), summarize, time=min(time))
+p = ggplot(d, aes(x=name, y=time, color=name))+geom_boxplot()+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Version', y='Time (s)')
+#p = p + scale_y_continuous(limits=c(.014,NA),breaks=.001*1:100)
+p=p+theme(axis.text.x = element_text(angle = 30, hjust = 1))
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[file:img/lagrange1d/octodroid-2.png]]
 *** Energy Consumption
 **** Machine
 Laptop
