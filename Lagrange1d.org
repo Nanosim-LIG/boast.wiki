@@ -1415,6 +1415,9 @@ plot(p)
 *** parapluie
 **** Machine
 parapluie of Grid5000
+
+[[img/lagrange1d/parapluie-topology.png]]
+
 **** Results
 - NUMA
 #+begin_src R :session :results output graphics :file img/lagrange1d/parapluie-1.png :exports results :width 400 :height 400
