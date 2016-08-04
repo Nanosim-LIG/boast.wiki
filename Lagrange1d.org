@@ -1,5 +1,6 @@
 #+TAGS: noexport(n)
 #+EXPORT_EXCLUDE_TAGS: noexport
+#+OPTIONS: toc:3
 * Autotuning 1D Lagrange with BOAST
 This document describes a way to optimize a 1D Lagrange code from
 [[http://gyseladoc.gforge.inria.fr][Gysela]]. The original code was written for Intel Xeon Phi, so many of
