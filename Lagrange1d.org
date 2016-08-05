@@ -1377,7 +1377,7 @@ d = d[as.character(d$numa)==' interleave=all',]
 d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s-%s-%s',d$vector,d$nontemporal,d$unroll)
 s = ddply(d, .(name,nthreads), summarize, time=min(time))
-s$speedup=mean(s[s$nthreads==1,]$time)/s$time
+s$speedup=min(s[s$nthreads==1,]$time)/s$time
 d=s
 p = ggplot(d, aes(x=nthreads, y=speedup, color=name))+geom_jitter()
 p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
@@ -1482,7 +1482,7 @@ ref=d[as.character(d$type)==' reference',]
 ref=ddply(ref, .(nthreads), summarize, time=min(time))
 d=d[as.character(d$type)!=' reference',]
 s = ddply(d, .(name,nthreads,numa), summarize, time=min(time))
-s$speedup=mean(s[s$nthreads==1,]$time)/s$time
+s$speedup=min(s[s$nthreads==1,]$time)/s$time
 #for(x in unique(s$nthreads)) # speedup against reference
 #  s[s$nthreads==x,]$speedup = ref[ref$nthreads==x,]$time / s[s$nthreads==x,]$time
 d=s
@@ -1552,7 +1552,7 @@ d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s',d$unroll)
 d = remove_outliers(d)
 s = ddply(d, .(name,nthreads), summarize, time=min(time))
-s$speedup=mean(s[s$nthreads==1,]$time)/s$time
+s$speedup=min(s[s$nthreads==1,]$time)/s$time
 d=s
 p = ggplot(d, aes(x=nthreads, y=speedup, color=name))+geom_jitter()
 p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
