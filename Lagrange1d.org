@@ -1549,7 +1549,7 @@ library('ggplot2')
 library('plyr')
 d = read.csv('data/lagrange1d/octodroid.csv')
 d$nthreads=as.factor(d$nthreads)
-d$name = sprintf('%s-%s-%s',d$vector,d$nontemporal,d$unroll)
+d$name = sprintf('%s',d$unroll)
 d = remove_outliers(d)
 s = ddply(d, .(name,nthreads), summarize, time=min(time))
 s$speedup=mean(s[s$nthreads==1,]$time)/s$time
@@ -1573,9 +1573,9 @@ for( x in c('vector','nontemporal','unroll'))
   d[[x]] = (sub('^\\s*','',as.character(d[[x]])))
 d = d[d$nthreads == 8,]
 d$nthreads=as.factor(d$nthreads)
-d$name = sprintf('%s-%s-%s',
-  ifelse(as.logical(d$vector),'vector',''),
-  ifelse(as.logical(d$nontemporal),'nontemporal',''),
+d$name = sprintf('%s',
+#  ifelse(as.logical(d$vector),'vector',''),
+#  ifelse(as.logical(d$nontemporal),'nontemporal',''),
   ifelse(as.logical(d$unroll), 'unroll', ''))
 d = remove_outliers(d)
 s = ddply(d, .(name), summarize, time=min(time))
