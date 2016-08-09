@@ -1638,6 +1638,7 @@ plot(p)
 #+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-2.png :exports results :width 400 :height 400
 library('ggplot2')
 library('plyr')
+library('directlabels')
 d = read.csv('data/lagrange1d/octodroid.csv')
 d$nthreads=as.factor(d$nthreads)
 d$name = sprintf('%s-%s-%s-%s-%s',d$unroll,d$schedule,d$collapse,d$big,d$little)
@@ -1645,11 +1646,13 @@ d = remove_outliers(d)
 s = ddply(d, .(nthreads,big,little), summarize, time=min(time))
 s$speedup=min(s[s$nthreads==1&s$little==1,]$time)/s$time
 d=s
-d$name=sprintf('%d %d',d$big,d$little)
-p = ggplot(d, aes(x=nthreads, y=speedup))+geom_jitter(position=position_dodge(width=.1))
+d$name=sprintf('%d:%d',d$big,d$little)
+p = ggplot(d, aes(x=nthreads, y=speedup, colour=name))+geom_jitter(position=position_dodge(width=.73))
 p = p + theme_bw()
 p = p + labs(x='Threads', y='Speedup')
 p = p + scale_y_continuous(breaks=1:100)
+p = p + ggtitle('big:LITTLE')
+p = direct.label(p)
 plot(p)
 #+end_src
 
