@@ -1524,7 +1524,7 @@ plot(p)
 [[img/lagrange1d/parapluie-3.png]]
 
 
-*** octodroid-1
+*** octodroid-1                                                  :noexport:
 **** Machine
 Node of the octodroid cluster on Mont-Blanc
 
@@ -1589,6 +1589,128 @@ plot(p)
 
 #+RESULTS:
 [[img/lagrange1d/octodroid-2.png]]
+*** octodroid-1
+**** Machine
+Node of the octodroid cluster on Mont-Blanc
+
+[[img/octodroid-1-topology.png]]
+
+#+begin_example
+Architecture:          armv7l
+Byte Order:            Little Endian
+CPU(s):                8
+On-line CPU(s) list:   0-7
+Thread(s) per core:    1
+Core(s) per socket:    4
+Socket(s):             2
+Model name:            ARMv7 Processor rev 3 (v7l)
+CPU max MHz:           1400.0000
+CPU min MHz:           200.0000
+#+end_example
+**** Results
+- Speedup for big and little cores
+#+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-1.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+library('directlabels')
+d = read.csv('data/lagrange1d/octodroid.csv')
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s-%s-%s',d$unroll,d$schedule,d$collapse,d$big,d$little)
+d = remove_outliers(d)
+s = ddply(d, .(nthreads,big,little), summarize, time=min(time))
+s$speedup=min(s[s$nthreads==1&s$little==1,]$time)/s$time
+d=s
+d=d[d$big==d$nthreads|d$little==d$nthreads,]
+d$name='big'
+d[d$little>0,]$name='LITTLE'
+p = ggplot(d, aes(x=nthreads, y=speedup, color=name))+geom_jitter(position=position_dodge(width=.1))
+p = p + theme_bw()
+p = p + labs(x='Threads', y='Speedup')
+p = p + scale_y_continuous(breaks=1:100)
+p=direct.label(p)
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[img/lagrange1d/octodroid-1.png]]
+
+- Speedup
+#+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-2.png :exports results :width 400 :height 400
+library('ggplot2')
+library('plyr')
+d = read.csv('data/lagrange1d/octodroid.csv')
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s-%s-%s',d$unroll,d$schedule,d$collapse,d$big,d$little)
+d = remove_outliers(d)
+s = ddply(d, .(nthreads,big,little), summarize, time=min(time))
+s$speedup=min(s[s$nthreads==1&s$little==1,]$time)/s$time
+d=s
+d$name=sprintf('%d %d',d$big,d$little)
+p = ggplot(d, aes(x=nthreads, y=speedup))+geom_jitter(position=position_dodge(width=.1))
+p = p + theme_bw()
+p = p + labs(x='Threads', y='Speedup')
+p = p + scale_y_continuous(breaks=1:100)
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[img/lagrange1d/octodroid-2.png]]
+
+
+- Other parameters
+#+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-3.png :exports results :width 600 :height 400
+library('ggplot2')
+library('gridExtra')
+d = read.csv('data/lagrange1d/octodroid.csv')
+d = d[d$nthreads == 8,]
+d$nthreads=as.factor(d$nthreads)
+d$name = sprintf('%s-%s-%s',d$schedule,d$collapse,d$unroll)
+d = remove_outliers(d)
+
+p = ggplot(d, aes(x=schedule, y=time, color=schedule))+geom_boxplot()+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Version', y='Time (s)')
+p = p + ggtitle('schedule')
+
+d[is.na(d$collapse),]$collapse='nil'
+d$collapse=as.factor(d$collapse)
+q = ggplot(d, aes(x=collapse, y=time, color=collapse))+geom_boxplot()+geom_jitter()
+q = q + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+q = q + labs(x='Version', y='Time (s)')
+q = q + ggtitle('collapse')
+
+b = ggplot(d, aes(x=unroll, y=time, color=unroll))+geom_boxplot()+geom_jitter()
+b = b + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+b = b + labs(x='Version', y='Time (s)')
+b = b + ggtitle('unroll')
+
+grid.arrange(p,q,b,ncol=3)
+#+end_src
+
+#+RESULTS:
+[[img/lagrange1d/octodroid-3.png]]
+
+#+begin_src R :session :results output graphics :file img/lagrange1d/octodroid-4.png :exports results :width 600 :height 400
+library('ggplot2')
+library('gridExtra')
+d = read.csv('data/lagrange1d/octodroid.csv')
+d = d[d$nthreads == 8,]
+d$nthreads=as.factor(d$nthreads)
+d[is.na(d$collapse),]$collapse='nil'
+d$collapse=as.factor(d$collapse)
+d$name = sprintf('%s-%s-%s',d$schedule,d$collapse,d$unroll)
+d = remove_outliers(d)
+
+p = ggplot(d, aes(x=name, y=time, color=name))+geom_boxplot()+geom_jitter()
+p = p + theme_bw() + theme(legend.position='none') + theme(panel.grid.major=element_blank())
+p = p + labs(x='Version', y='Time (s)')
+p = p+theme(axis.text.x = element_text(angle = 30, hjust = 1))
+p = p + ggtitle('schedule-collapse-unroll')
+plot(p)
+#+end_src
+
+#+RESULTS:
+[[img/lagrange1d/octodroid-4.png]]
 *** Energy Consumption
 **** Machine
 Laptop
