@@ -1274,7 +1274,7 @@
      First we declare the parameters of the kernel with BOAST using
      the module =Argument.=
      #+NAME: common-declare-parameters
-     #+BEGIN_SRC ruby 
+     #+BEGIN_SRC ruby
        Arguments.initialize(@opts[:vector_length])
        @args = []
        @args.push @ndime         = $ndime
@@ -2486,178 +2486,9 @@
    the class =KSPlitOss=) and the local variables, initialize the
    variables, create mocks and split the kernel according to the
    different nests.
-*** Looking for general pattern :noexport:
-        - First:
-          Possible to reuse gpcar(:,dim,inode,igaus)
-          #+BEGIN_SRC fortran
-            agrau(:,inode,igaus) = gpden(:,igaus) * (
-                                                gpadv(:,dim,igaus)*gpcar(:,dim,inode,igaus) 
-                                                + etc)
-            wgrgr(:,inode,jnode,igaus) = gpcar(:,1,inode,igaus)*gpcar(:,1,jnode,igaus)
-                                                + etc 
-          #+END_SRC
-        - Second
-          #+BEGIN_SRC fortran
-            fact0(:) = gpsp2(:,igaus) * gpvol(:,igaus)
-            fact6(:) = gpvis(:,igaus) * gpvol(:,igaus)
-            fact7(:) = gpsp1_v(:,igaus) * gpvol(:,igaus) 
-            fact8(:) = pabdf_nsi(1) * gpden(:,igaus) * dtinv_loc(:) + gppor(:,igaus)
-
-            factDIM(:) = fact0(:) * gpcar(:,DIM,inode,igaus)
-            ...
-            fact4(:) = gpsha(:,inode,igaus) * gpvol(:,igaus)
-
-            fact5(:) = fact4(:) * ( agrau(:,jnode,igaus) + fact8(:) * gpsha(:,jnode,igaus) ) & ! ( rho/dt N_j + s Nj + rho*(a.grad)Nj ) Ni
-            &         +  fact6(:) * wgrgr(:,inode,jnode,igaus) & ! mu * grad(Ni) . grad(Nj)
-            &         +  fact7(:) * agrau(:,jnode,igaus) * agrau(:,inode,igaus) ! tau1 * rho*(a.grad)Nj * rho*(a.grad)Ni
-
-            elauu(:,idofDIMJ,jdofDIMI) = elauu(:,idofDIMJ,jdofDIMI) + factDIMJ(:) * gpcar(:,1,jnode,igaus) + fact5(:)
-            elauu(:,idofDIMJ,jdofDIMI) = elauu(:,idofDIMJ,jdofDIMI) + factDIMJ(:) * gpcar(:,1,jnode,igaus)
-            ...
-                  
-          #+END_SRC
-        - Third
-          Some similarities with the second nest, elauu is almost
-          computed the same way with unrolling on the dimension.
-          #+BEGIN_SRC fortran
-            fact1                       = gpvis(:,igaus) * gpvol(:,igaus) * gpcar(:,idime,jnode,igaus)     
-            elauu(:,idofv,jdofv) = elauu(:,idofv,jdofv) + fact1(:) * gpcar(:,DIM,inode,igaus)
-
-            fact1 = -2.0_rp/3.0_rp * gpvis(:,igaus) * gpvol(:,igaus) * gpcar(:,idime,inode,igaus)
-            elauu(:,idofv,jdofv) = elauu(:,idofv,jdofv) + fact1(:) * gpcar(:,DIM,inode,igaus)
-          #+END_SRC
-        - Fourth
-          The first elauu and elbru is calculated in the same way between
-          kfl_lumped = 1 and 2. Fact 0 = Fact1 but fact1 invovles less
-          computations better reuse. The first is unrolled. In
-          kfl_lumped = 1 te second elauu is computed with a slightly
-          different factor. We could try to parametrize the
-          computation of elauu.
-          #+BEGIN_SRC fortran
-            if( kfl_lumped == 1 ) then 
-               gpveo(:,idime) = gpveo(:,idime) + elvel(:,idime,inode,2) * gpsha(:,inode,igaus)
-               fact0(:)             = gpvol(:,igaus) * gpden(:,igaus) * gpsha(:,inode,igaus) * dtinv_loc(:)
-               elauu(:,idofDIM,idofDIM) = elauu(:,idofDIM,idofDIM) + fact0(:)
-               ...
-
-               elrbu(:,idime,inode) = elrbu(:,idime,inode) - fact0(:) * gpveo(:,idime)
-               elrbu(:,idime,inode) = elrbu(:,idime,inode) + fact0(:) * elvel(:,idime,inode,2)
-
-               elauu(:,idofDIM,jdofDIM) = elauu(:,idofDIM,jdofDIM) - fact0*gpsha(:,jnode,igaus) 
-               ...
-            else if( kfl_lumped == 2 ) then 
-               fact0(:) = gpvol(:,igaus) * gpden(:,igaus) * dtinv_loc(:)
-               fact1(:) = fact0(:) * gpsha(:,inode,igaus)
-               elauu(:,idof1,idof1) = elauu(:,idof1,idof1) + fact1(:)
-               elrbu(:,idime,inode) = elrbu(:,idime,inode) + fact1(:) * elvel(:,idime,inode,2)
-            end if
-                  
-          #+END_SRC
-        - Fiveth
-          Same pattern as four. Very close to 2. fact4 = fact0 of 2.
-          #+BEGIN_SRC fortran
-            ! ( div(u) , q ) and - ( p , div(v) ) 
-            !
-            fact0(:)             = gpvol(:,igaus) * gpsha(:,jnode,igaus) 
-            factDIM(:)             = fact0(:) * gpcar(:,DIM,inode,igaus)
-            ...
-
-            elapu(:,jnode,idofDIM) = elapu(:,jnode,idofDIM) + factDIM(:)
-            ...
-
-            elaup(:,idofDIM,jnode) = elaup(:,idofDIM,jnode) - factDIM(:)
-            ...
-          #+END_SRC
-        - Sixth
-          #+BEGIN_SRC fortran
-            !     Pressure: ( tau1' * grad(p) , grad(q) )
-            !     
-            fact1(:)             = gpsp1_p(:,igaus) * wgrgr(:,jnode,inode,igaus) * gpvol(:,igaus)
-            elapp(:,jnode,inode) = elapp(:,jnode,inode) + fact1(:)
-            elapp(:,inode,jnode) = elapp(:,inode,jnode) + fact1(:)
-
-            fact1(:)             = gpsp1_p(:,igaus) * wgrgr(:,inode,inode,igaus) * gpvol(:,igaus)
-            elapp(:,inode,inode) = elapp(:,inode,inode) + fact1(:)
-          #+END_SRC
-        - Seventh
-          #+BEGIN_SRC fortran
-            !----------------------------------------------------------------------
-            !
-            ! bu and bp
-            !
-            ! P1  = P [ tau1' * rho * a.grad(u) ]
-            ! P1' = P1 + tau1' * rho * u'n / dt
-            !
-            ! P2  = P [ tau1' * ( grad(p) - f ) ]
-            ! P2' = P2 + tau1' * rho * u'n / dt + tau1' * f 
-            !
-            !----------------------------------------------------------------------
-
-                  c4(:) = c4(:) + agrau(:,inode,igaus) * elvel(:,idime,inode,1)
-
-                  c4(:) = gpsp1(:,igaus) * c4(:)
-                  c1(:) = c1(:) + ( gpvep(:,idime,igaus) - c4(:) )**2
-                  c3(:) = c3(:) + gpvep(:,idime,igaus) * gpvep(:,idime,igaus)
-                  c2(:) = c2(:) + c4(:) * c4(:)
-
-                  c3(:)   = sqrt( c2(:) ) + sqrt( c3(:) )
-                  c1(:)   = sqrt( c1(:) )
-                  beta(:) = c1(:) / ( c3(:) + epsilon(1.0_rp) )
-
-                  if( kfl_limit_nsi == 1 ) then
-                     alpha(:) = min(1.0_rp,2.0_rp*(1.0_rp-beta(:)))
-                  else if( kfl_limit_nsi == 2 ) then
-                     alpha(:) = 0.5_rp*(tanh(20.0_rp*(beta(:)-0.8_rp))+1.0_rp)
-                  end if
-
-                  gpvep(:,idime,igaus) = alpha(:) * gpvep(:,idime,igaus)
-          #+END_SRC
-        - Eighth
-          #+BEGIN_SRC fortran
-            !     
-            !     P2 <= P2 + tau1' * f
-            !     
-            gpgrp(DEF_VECT,idime,igaus) = gpgrp(DEF_VECT,idime,igaus) + gpsp1_p(DEF_VECT,igaus) * gprhs(DEF_VECT,idime,igaus)
-          #+END_SRC
-        - Nineth
-          #+BEGIN_SRC fortran
-            !     P1 <= P1 + tau1' * rho * u'n / dt
-            !     P2 <= P2 + tau1' * rho * u'n / dt
-            !     
-                  fact1(DEF_VECT)    = gpden(DEF_VECT,igaus) * dtsgs(DEF_VECT) * gpsp1_v(DEF_VECT,igaus)
-                  fact1_p (DEF_VECT) = gpden(DEF_VECT,igaus) * dtsgs(DEF_VECT) * gpsp1_p(DEF_VECT,igaus)
-
-                  gpvep(DEF_VECT,idime,igaus) = gpvep(DEF_VECT,idime,igaus) + fact1(DEF_VECT)   * gpsgs(DEF_VECT,idime,igaus,2)
-                  gpgrp(DEF_VECT,idime,igaus) = gpgrp(DEF_VECT,idime,igaus) + fact1_p(DEF_VECT) * gpsgs(DEF_VECT,idime,igaus,2)
-          #+END_SRC
-        - Tenth
-          #+BEGIN_SRC fortran
-            !     bu = ( f + rho*u^n/dt , v ) + ( rho * a.grad(v) , tau1' * rho u'^n/dt + P1 ) 
-            !    = ( f + rho*u^n/dt , v ) + ( rho * a.grad(v) , P1' ) 
-            !
-            ! bp = ( f + rho*u'^n/dt , tau1' grad(q) ) + ( P2 , grad(q) )
-            !    = ( P2' , grad(q) ) 
-            !
-
-                  fact4(DEF_VECT) = gpden(DEF_VECT,igaus) * dtinv_loc(DEF_VECT)
-
-                  gprhs(DEF_VECT,DIM,igaus) = gprhs(DEF_VECT,DIM,igaus) - pabdf_nsi(itime) * fact4(DEF_VECT) * gpvel(DEF_VECT,DIM,igaus,itime)  
-                  ...
-
-
-                  fact1(DEF_VECT) = gpvol(DEF_VECT,igaus) * gpsha(DEF_VECT,inode,igaus) ! ( f + rho*u^n/dt , v )
-                  fact3(DEF_VECT) = gpvol(DEF_VECT,igaus) * agrau(DEF_VECT,inode,igaus) ! ( rho * a.grad(v) , P1' ) 
-
-                  elrbu(DEF_VECT,DIM,inode)  = elrbu(DEF_VECT,DIM,inode) + fact1(DEF_VECT) * gprhs(DEF_VECT,DIM,igaus) + fact3(DEF_VECT) * gpvep(DEF_VECT,DIM,igaus) 
-                  ...
-
-                  elrbp(DEF_VECT,inode)    = elrbp(DEF_VECT,inode)   + gpvol(DEF_VECT,igaus) * ( ! ( P2' , grad(q) ) 
-                  gpcar(DEF_VECT,DIM,inode,igaus) * gpgrp(DEF_VECT,DIM,igaus)  
-                  + ...
-          #+END_SRC
 *** Local variable declaration
     The local variable declaration is simply done using the parameters
-    defined in the module Arguments:
+    defined in the module Arguments. 
         #+NAME: boast-local-vars
         #+BEGIN_SRC ruby
           # Local arrays
@@ -2696,7 +2527,9 @@
 *** Initialization
     Writing the initialization of the arrays for FORTRAN is straight
     forward but in C we need to use C code to the set the arrays
-    efficiently. 
+    efficiently. These instruction are stored as =strings= and included
+    into the kernel with =get_output.print=.
+    <<boast-initialization>>
         #+NAME: boast-initialization
         #+BEGIN_SRC ruby
           if get_lang == FORTRAN
@@ -2734,9 +2567,13 @@
         #+END_SRC
 *** Subroutines
     Like in the reference implementation we split the kernel according
-    to the different loops nests. This gave us the possibility to
+    to the different loop nests. This gave us the possibility to
     either create subroutine that can be inlined or simply paste the
     code of the subroutine into the kernel.
+    Subroutines are wrapped into classes for more convenience.
+    For each subroutine, the parameters (with their direction =:in=,
+    =:out=, =:inout=) and variables used have to be defined.
+
 **** Class wrapper                                            :Technical:
      The goal of the class =Subroutine= is to instanciate loop nests
      as subroutine or not. The properties of the subroutines such as
@@ -2785,7 +2622,60 @@
            end
          #+END_SRC
 **** First loop
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+***** Body
+      The values of =ndime= can be either 2 or 3 and here we unroll the
+      computation of =agrau= and =wgrgr= according to this. For this, we
+      build 2 expressions =exp1= and =exp2= which are unrolled 2 and 3 times.
+      Then these expressions are pasted into the formulas that compute
+      =agrau= and =wgrgr=. Next with these formulas, we build 2 loop nests
+      (for each possibility to unroll the computation of =agrau= and
+      =wgrgr=, here 2 and 3) that we stack into =for1=, and finally we wrap
+      these loops in a if statement.
+      <<boast-nest1-body>>
+      #+NAME: boast-nest1-body
+      #+BEGIN_SRC ruby
+        for1 = []
+
+        [2,3].each{|dim|
+          exp1 = ""
+          exp2 = ""
+          dim.times{|i|
+            exp1 += "@gpadv[#{i+1},igaus]*@gpcar[#{i+1},inode,igaus]"
+            exp2 += "@gpcar[#{i+1},inode,igaus]*@gpcar[#{i+1},jnode,igaus]"
+            exp1 +=  " + " if i+1 < dim
+            exp2 +=  " + " if i+1 < dim
+          }
+          
+          form_agrau = "pr @agrau[inode,igaus] === @gpden[igaus] * (#{exp1})"
+          form_wgrgr = "pr @wgrgr[inode,jnode,igaus] === #{exp2}"
+
+          for1.push For(igaus,1,@pgaus){
+            pr For(inode,1,@pnode){
+              eval form_agrau
+              pr For(jnode,1,@pnode){                    
+                eval form_wgrgr
+              }
+            }
+          }
+        }
+
+        pr If(@ndime == 2 => lambda{
+                pr for1[0]
+              }, else: lambda{
+                pr for1[1]
+              })  
+
+      #+END_SRC
+***** Class                                                       :Technical:
+      <<boast-nest1-class>>
+      The nest 1 is encapsulated into the class =Nest1=. First,
+      parameters and local variables are defined. The code block
+      contains the BOAST description of the nest 1
+      [[boast-nest1-body][<<boast-nest1-body>>]] and is used to generate . If the nest 
+      is intended to be pasted directly into the main kernel body
+      there is no need to declare the local variables otherwise they
+      will conflict with the kernel's ones. 
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           require '/tmp/subroutine.rb'
           require '/tmp/KSplitOss'
 
@@ -2806,8 +2696,10 @@
               @agrau = Arguments.copy($agrau,:inout)
 
               @args.push @ndime,@mnode,@pnode,@pgaus,@gpden,@gpcar,@gpadv,@wgrgr,@agrau
-            end 
+            end
+ 
             def generate
+              # locals
               inode = $inode
               jnode = $jnode
               igaus = $igaus
@@ -2815,46 +2707,70 @@
               block = lambda{
                 decl inode,jnode,igaus unless @usage == :included
 
-                for1 = []
-
-                2.times{|j|
-                  dim = j+2
-                  exp1 = ""
-                  exp2 = ""
-                  dim.times{|i|
-                    exp1 += "@gpadv[#{i+1},igaus]*@gpcar[#{i+1},inode,igaus]"
-                    exp2 += "@gpcar[#{i+1},inode,igaus]*@gpcar[#{i+1},jnode,igaus]"
-                    exp1 +=  " + " if i+1 < dim
-                    exp2 +=  " + " if i+1 < dim
-                  }
-                  
-                  form_agrau = "pr @agrau[inode,igaus] === @gpden[igaus] * (#{exp1})"
-                  form_wgrgr = "pr @wgrgr[inode,jnode,igaus] === #{exp2}"
-
-                  for1[j] = For(igaus,1,@pgaus){
-                    pr For(inode,1,@pnode){
-                      eval form_agrau
-                      pr For(jnode,1,@pnode){                    
-                        eval form_wgrgr
-                      }
-                    }
-                  }
-                }
-
-                pr If(@ndime == 2 => lambda{
-                        pr for1[0]
-                      }, else: lambda{
-                        pr for1[1]
-                      })  
-                
+                <<boast-nest1-body>>
               }
               
               construct(block)
             end
           end
         #+END_SRC
-**** Second loop
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+**** TODO Second loop
+***** Body
+      Same principle as before, the code is unrolled according to
+      =ndime=.
+      The expression computing =elauu= is built by =block_elauu= 
+      #+NAME: boast-nest2-body
+      #+BEGIN_SRC ruby
+        for1 = []
+        @dimensions.each{|dim|
+          for1.push For(igaus,1,@pgaus){ 
+            pr fact[1] === @gpsp2[igaus] * @gpvol[igaus]
+            pr fact[7] === @gpvis[igaus] * @gpvol[igaus]
+            pr fact[8] === @gpsp1_v[igaus] * @gpvol[igaus]
+            pr fact[9] ===  @gpden[igaus] * @functions[:pabdf_nsi].call(1) * @dtinv_loc[1] + @gppor[igaus]
+
+            pr For(inode,1,@pnode){
+              pr For(idime,1,dim){
+                pr idof[1] === (inode-1)*@ndime+idime
+                pr fact[2] === fact[1] * @gpcar[idime,inode,igaus]      
+                pr For(jnode,1,@pnode){
+                  for2 = For(jdime,1,dim){
+                    pr jdof[jdime]              === (jnode-1)*@ndime+jdime
+                    pr @elauu[idof[1],jdof[jdime]] === @elauu[idof[1],jdof[jdime]] + fact[2] * @gpcar[jdime,jnode,igaus]                   
+                  }
+                  if @unroll then
+                    pr for2.unroll
+                  else
+                    pr for2
+                  end
+                  pr jdof[1]              === (jnode-1)*@ndime+idime
+                  pr fact[5]              === @gpsha[inode,igaus] * @gpvol[igaus]
+                  pr fact[6]              === fact[5] * ( @agrau[jnode,igaus] + fact[9] * @gpsha[jnode,igaus] ) + fact[7] * @wgrgr[inode,jnode,igaus] + fact[8] *   @agrau[jnode,igaus] * @agrau[inode,igaus]
+                  pr @elauu[idof[1],jdof[1]] === @elauu[idof[1],jdof[1]] + fact[6]
+
+                }
+              }
+            }
+          }
+        }
+
+        main_block = lambda{
+          decl fact,igaus,inode,jnode,idof,jdof,idime,jdime unless @usage == :included
+          if @unroll then
+            pr If(@ndime == 2 => lambda{
+                    pr for1[0]
+                  }, else: lambda{
+                    pr for1[1]
+                  })
+          else
+            pr for1[0]
+          end
+        }
+              
+      #+END_SRC
+***** Class                                                       :Technical:
+      Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           class Nest2 < Subroutine
             def initialize(options, functions = nil)
               super("nest2",options,functions)
@@ -2890,104 +2806,101 @@
               jnode = Arguments.copy($jnode)
               idof = Arguments.copy($idof)
               jdof = Arguments.copy($jdof)
-              
-              block_fact0 = lambda{
-                pr fact[1] === @gpsp2[igaus] * @gpvol[igaus]
-              }
+              idime = Arguments.copy($idime)
+              jdime = Arguments.copy($jdime)
 
-              block_fact6 = lambda{
-                pr fact[7] === @gpvis[igaus] * @gpvol[igaus]
-              }
+              <<boast-nest2-body>>
 
-              block_fact7 = lambda{
-                pr fact[8] === @gpsp1_v[igaus] * @gpvol[igaus]
-              }
-              
-              block_fact8 = lambda{
-                pr fact[9] ===  @gpden[igaus] * @functions[:pabdf_nsi].call(1) * @dtinv_loc[1] + @gppor[igaus]
-              }
-
-              block_fact5 = lambda{
-                pr fact[6] === fact[5] * (@agrau[jnode,igaus] + fact[9] * @gpsha[jnode,igaus] ) + fact[7] * @wgrgr[inode,jnode,igaus] + fact[8] * @agrau[jnode,igaus] * @agrau[inode,igaus]
-              }
-              
-              block_factn = lambda{|dim|
-                dim.times{|i|
-                  pr fact[i+2] === fact[1] * @gpcar[i+1,inode,igaus]
-                }
-              }
-
-              block_fact4 = lambda {
-                pr fact[5] === @gpsha[inode,igaus] * @gpvol[igaus]
-              }
-
-              block_elauu = lambda{|dim|              
-                for i in 0...dim do 
-                  for j in 0...dim do
-                    exp = "pr @elauu[idof[#{j}],jdof[#{i}]] === @elauu[idof[#{j}],jdof[#{i}]] + fact[#{j+2}] * @gpcar[#{i+1},jnode,igaus]"
-                    exp = exp + " + fact[6]" if i == j
-                    eval exp
-                  end
-                end
-              }
-              # end            
-
-              for1 = []
-              2.times{|j|
-                dim = j+2
-                for1[j] = For(igaus,1,@pgaus){ 
-                  block_fact0.call               
-                  block_fact6.call
-                  block_fact7.call
-                  block_fact8.call
-
-                  pr For(inode,1,@pnode){
-                    dim.times{|i|
-                      pr idof[i] === inode*dim - dim+i+1
-                    }
-                    block_factn.call(dim)
-                    block_fact4.call
-                    
-                    pr For(jnode,1,@pnode){
-                      dim.times{|i|
-                        pr jdof[i] === jnode*dim - dim+i+1
-                      }
-
-                      block_fact5.call
-                      block_elauu.call(dim)
-                    }
-                  }
-                }
-              }
-
-              main_block = lambda{
-                decl fact,igaus,inode,jnode,idof,jdof unless @usage == :included
-                pr If(@ndime == 2 => lambda{
-                        pr for1[0]
-                      }, else: lambda{
-                        pr for1[1]
-                      })
-              }
-              
               construct(main_block)
             end
           end
         #+END_SRC
 **** Third nest
-        Different loop reorganisation can be made here. Fact1 coudl be
-        computed more efficiently. The memory access to gpcar are made
-        in a contiguous way but by column. It access different memory
-        location pnode^2 x ndime times for gpcar. Same thing for elauu,
-        there are 2.(2.ndime^2 . pnode^2 + ndime/x . pnode ). The 1/x
-        come from contiguous memory access that allow to take
-        advantages of L1 cache with a size of cache x. Because gpcar
-        is accessed sequentially to compute elauu. Here to compute elauu
-        we can either use the cache for elauu or gpcar.
-        Access to elauu are most costly than gpcar because it is accessed more
-        often. So made be it worth to reorganize loops to access elauu
-        the more sequentially possible.
+***** Body
+      In this nest every expressions, group of expression have been
+      store into variables, same for the loops as we envision the
+      possibility to reorder the loops as we think it would be
+      beneficial. This way loops and expressions can be reused and
+      eases the reordering. However this feature is not implemented
+      yet and the order follows the reference implementation one. 
+      #+NAME: boast-nest3-body-expressions
+      #+BEGIN_SRC ruby
+        for_inode = For(inode,1,@pnode)
+        for_jnode = For(jnode,1,@pnode)
+        for_idime = For(idime,1,@ndime)
+        for_jdime = lambda{ |dim| return For(jdime,1,dim) }
 
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+        exp_fact1 = fact[2] === @gpvis[igaus] * @gpvol[igaus] * @gpcar[idime,jnode,igaus]
+        exp_idofv = idofv === (inode-1)*@ndime + idime
+
+        block_elauu_1 = lambda{
+          pr jdofv === (jnode-1)*@ndime + jdime
+          pr @elauu[idofv,jdofv] === @elauu[idofv,jdofv] + fact[2] * @gpcar[jdime,inode,igaus]
+        }
+
+        exp_fact1_2 = fact[2] === -2.0.to_var / 3.0.to_var * @gpvis[igaus] * @gpvol[igaus] * @gpcar[idime,inode,igaus]
+
+        block_elauu_2 = lambda{
+          pr jdofv === (jnode-1)*@ndime + jdime
+          pr @elauu[idofv,jdofv] === @elauu[idofv,jdofv] + fact[2] * @gpcar[jdime,jnode,igaus]
+        }
+      #+END_SRC
+      
+      Same principle is in [[boast-nest1-body][<<boast-nest1-body>>]] the code can be
+      unrolled for values =ndime= 2 and 3 or not. We previously defined
+      empty, their content can be simply filled by opening it with =opn=
+      print expression as usual end closing it with =close=.
+      #+NAME: boast-nest3-body-loops
+      #+BEGIN_SRC ruby
+        main_block = lambda{ 
+          decl igaus,idime,jdime,inode,jnode,fact,idofv,jdofv unless @usage == :included
+
+          pr If(@fvins_nsi > 0.9){
+            for1 = []
+            @dimensions.each{|dim|
+              for1[for1.length] = For(igaus,1,@pgaus){ 
+
+                opn for_inode
+                  opn for_idime
+                    pr exp_idofv
+                    opn for_jnode
+                      pr exp_fact1
+                      if@unroll then
+                        pr for_jdime.call(dim).unroll, &block_elauu_1
+                      else
+                        pr for_jdime.call(dim), &block_elauu_1
+                      end
+                    close for_jnode
+                    pr If(@fvins_nsi == 2.0){
+                      pr exp_fact1_2
+                      opn for_jnode
+                        if @unroll then
+                          pr for_jdime.call(dim).unroll, &block_elauu_2
+                        else
+                          pr for_jdime.call(dim), &block_elauu_2
+                        end
+                      close for_jnode
+                    }
+                  close for_idime
+                close for_inode
+              }
+            }
+            
+            if @unroll then
+              pr If(@ndime == 2 => lambda{
+                      pr for1[0]
+                    }, else: lambda{
+                      pr for1[1]
+                    })  
+            else
+              pr for1[0]
+            end
+          }
+        }              
+      #+END_SRC
+***** Class                                                       :Technical:
+      Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
             class Nest3 < Subroutine
               def initialize(options, functions = nil)
                 super("nest3",options,functions)
@@ -3017,87 +2930,146 @@
               fact = $fact
               idofv = $idofv
               jdofv = $jdofv
-
-              for_inode = For(inode,1,@pnode)
-              for_jnode = For(jnode,1,@pnode)
-              for_idime = For(idime,1,@ndime)
-              for_jdime = lambda{ |dim| return For(jdime,1,dim) }
-
-              block1 = lambda{
-                pr fact[2] === @gpvis[igaus] * @gpvol[igaus] * @gpcar[idime,jnode,igaus]
-              }
-
-              block2 = lambda{
-                pr idofv === (inode-1)*@ndime + idime
-              }
-
-              block3 = lambda{
-                pr jdofv === (jnode-1)*@ndime + jdime
-                pr @elauu[idofv,jdofv] === @elauu[idofv,jdofv] + fact[2] * @gpcar[jdime,inode,igaus]
-              }
-
-              block4 = lambda{
-                pr fact[2] === -2.0.to_var / 3.0.to_var * @gpvis[igaus] * @gpvol[igaus] * @gpcar[idime,inode,igaus]
-              }
-
-              block5 = lambda{
-                pr jdofv === (jnode-1)*@ndime + jdime
-                pr @elauu[idofv,jdofv] === @elauu[idofv,jdofv] + fact[2] * @gpcar[jdime,jnode,igaus]
-              }
-
-
-              main_block = lambda{ 
-                decl igaus,idime,jdime,inode,jnode,fact,idofv,jdofv unless @usage == :included
-
-                pr If(@fvins_nsi > 0.9){
-                  for1 = []
-                  @dimensions.each{|dim|
-                    for1[for1.length] = For(igaus,1,@pgaus){ 
-
-                      opn for_inode
-                      opn for_idime
-                      block2.call
-                      opn for_jnode
-                      block1.call
-                      if @unroll then
-                        pr for_jdime.call(dim).unroll, &block3
-                      else
-                        pr for_jdime.call(dim), &block3
-                      end
-                      close for_jnode
-                      pr If(@fvins_nsi == 2.0){
-                        block4.call
-                        opn for_jnode
-                        if @unroll then
-                          pr for_jdime.call(dim).unroll, &block5
-                        else
-                          pr for_jdime.call(dim), &block5
-                        end
-                        close for_jnode
-                      }
-                      close for_idime
-                      close for_inode
-                    }
-                  }
-                
-                  if @unroll then
-                    pr If(@ndime == 2 => lambda{
-                            pr for1[0]
-                          }, else: lambda{
-                            pr for1[1]
-                          })  
-                  else
-                    pr for1[0]
-                  end
-                }
-              }
               
+              <<boast-nest3-body-expressions>>
+
+              <<boast-nest3-body-loops>>
+
               construct(main_block)
             end
           end
         #+END_SRC
 **** Fourth nest
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+***** Body
+      Some expressions have been store into variables as they are used
+      several time in this nest.
+      #+NAME: boast-nest4-body-expressions
+      #+BEGIN_SRC ruby
+        exp_fact0 = fact[1] === @gpvol[igaus] * @gpden[igaus] * @dtinv_mod[1]            
+        exp_fact1 = fact[2] === fact[1] * @gpsha[inode,igaus]
+        exp_elrbu = @elrbu[idime,inode] === @elrbu[idime,inode] + fact[2] * @elvel[idime,inode,2]
+      #+END_SRC
+
+      Here we build the loops that compute =elauu= and =elrbu=. The 2
+      first (=for_elauu1= and =for_elrbu2=) can be unrolled for =ndime=
+      equals 2 and 3 or not unrolled at all. The 2 other (=for_elauu2=
+      and =for_elrbu1=) can only be unrolled for =ndime= equals 3 or not. 
+      #+NAME: boast-nest4-body-build-loops
+      #+BEGIN_SRC ruby
+        for_elauu1 = []           
+        for_elrbu2 = []
+        @dimensions.each{|dim|
+          for_elauu1[for_elauu1.length] = For(idime,1,dim){
+            pr idof[idime] === (inode-1)*dim+idime
+            pr @elauu[idof[idime],idof[idime]] === @elauu[idof[idime],idof[idime]] + fact[2]
+          }
+          for_elrbu2[for_elrbu2.length] = For(idime,1,dim){
+            pr exp_elrbu
+          }
+        }
+
+        for_elauu2 = For(jdime,1,3){
+          pr jdof[jdime] === (jnode-1)*@ndime+jdime
+          pr @elauu[idof[jdime],jdof[jdime]] === @elauu[idof[jdime],jdof[jdime]] - fact[2] * @gpsha[jnode,igaus]
+        }
+
+        for_elrbu1 = For(idime,1,3){
+          pr @elrbu[idime,inode] ===  @elrbu[idime,inode] - fact[2] * @gpveo[idime]
+          pr exp_elrbu
+        }              
+      #+END_SRC
+      
+      Then we built the different blocks for the different values that
+      can take =kfl_lumped=. Here we create the block for =kfl_lumped=
+      equals 1. This time again, we need to use C code to
+      initialize =gpveo=. 
+      #+NAME: boast-nest4-body-kfl-lumped
+      #+BEGIN_SRC ruby
+        block_kfl_lumped_1 = lambda{
+          pr For(igaus,1,@pgaus){
+            if get_lang == FORTRAN then
+              pr @gpveo === 0.0.to_var
+            elsif get_lang == C
+              code =<<EOF
+              memset(gpveo,0,sizeof(#{@gpveo.type.decl}) * #{@gpveo.dimension[0]});
+EOF
+              get_output.print code
+            end
+            pr For(inode,1,@pnode){
+              for1 = For(idime,1,3){
+                pr @gpveo[idime] === @gpveo[idime] + @elvel[idime,inode,2] * @gpsha[inode,igaus] 
+              }
+              if @unroll then
+                pr for1.unroll
+              else
+                pr for1
+              end
+            }
+            pr exp_fact0
+            pr For(inode,1,@pnode){
+              pr exp_fact1
+              if @unroll then
+                pr for_elauu1[1].unroll
+                pr for_elrbu1.unroll
+              else
+                pr for_elauu1[0]
+                pr for_elrbu1
+              end
+              pr For(jnode,1,@pnode){
+                if @unroll then
+                  pr for_elauu2.unroll
+                else
+                  pr for_elauu2
+                end
+              }
+            }
+          }
+        }
+      #+END_SRC
+
+      <<boast-nest4-body-unroll-kfl-lumped>>
+      The following block is for =kfl_lumped equals= 2. However the
+      loops have been built earlier we actually unroll them here. 
+      #+NAME: boast-nest4-body-unroll-kfl-lumped
+      #+BEGIN_SRC ruby
+        block_kfl_lumped_2 = []
+        @dimensions.length.times{|i|
+          block_kfl_lumped_2[i] = lambda{
+            pr For(igaus,1,@pgaus){
+              pr exp_fact0
+              pr For(inode,1,@pnode){
+                pr exp_fact1
+                if @unroll then
+                  pr for_elauu1[i].unroll
+                  pr for_elrbu2[i].unroll
+                else
+                  pr for_elauu1[i]
+                  pr for_elrbu2[i]
+                end
+              }
+            }
+          }
+        }
+      #+END_SRC
+
+      Finally, we position the different blocks in =if= statements.
+      #+NAME: boast-nest4-body-ifs
+      #+BEGIN_SRC ruby
+        if_kfl_lumped_1 = lambda{ pr If(@ndime == 2 => lambda{}, :else => block_kfl_lumped_1) }      
+        if @unroll then
+          if_kfl_lumped_2 = lambda{ pr If(@ndime == 2 => block_kfl_lumped_2[0] , :else => block_kfl_lumped_2[1])}
+        else
+          if_kfl_lumped_2 = block_kfl_lumped_2[0]
+        end
+
+        main_block = lambda{ 
+          decl idime,jdime,igaus,inode,jnode,fact,idof,jdof unless @usage == :included
+          pr If(@kfl_lumped == 1 => if_kfl_lumped_1, @kfl_lumped == 2 => if_kfl_lumped_2) 
+        }      
+      #+END_SRC
+***** Class                                                       :Technical:
+      Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           class Nest4 < Subroutine
             def initialize(options, functions = nil)
               super("nest4",options,functions)
@@ -3131,110 +3103,75 @@
               idof = $idof
               jdof = $jdof
 
-              exp_fact0 = fact[1] === @gpvol[igaus] * @gpden[igaus] * @dtinv_mod[1]            
-              exp_fact1 = fact[2] === fact[1] * @gpsha[inode,igaus]
-              exp_elrbu = @elrbu[idime,inode] === @elrbu[idime,inode] + fact[2] * @elvel[idime,inode,2]
-
-              for_elauu1 = []           
-              for_elbru2 = []
-              @dimensions.each{|dim|
-                for_elauu1[for_elauu1.length] = For(idime,1,dim){
-                  pr idof[idime] === (inode-1)*dim+idime
-                  pr @elauu[idof[idime],idof[idime]] === @elauu[idof[idime],idof[idime]] + fact[2]
-                }
-                for_elbru2[for_elbru2.length] = For(idime,1,dim){
-                  pr exp_elrbu
-                }
-              }
-              
-              for_elauu2 = For(jdime,1,3){
-                pr jdof[jdime] === (jnode-1)*@ndime+jdime
-                pr @elauu[idof[jdime],jdof[jdime]] === @elauu[idof[jdime],jdof[jdime]] - fact[2] * @gpsha[jnode,igaus]
-              }
-
-              for_elbru1 = For(idime,1,3){
-                pr @elrbu[idime,inode] ===  @elrbu[idime,inode] - fact[2] * @gpveo[idime]
-                pr exp_elrbu
-              }
-
-              block_kfl_lumped_1 = lambda{
-                pr For(igaus,1,@pgaus){
-                  if get_lang == FORTRAN then
-                    pr @gpveo === 0.0.to_var
-                  elsif get_lang == C
-                    code =<<EOF
-                    memset(gpveo,0,sizeof(#{@gpveo.type.decl}) * #{@gpveo.dimension[0]});
-EOF
-                    get_output.print code
-                  end
-                  pr For(inode,1,@pnode){
-                    for1 = For(idime,1,3){
-                      pr @gpveo[idime] === @gpveo[idime] + @elvel[idime,inode,2] * @gpsha[inode,igaus] 
-                    }
-                    if @unroll then
-                      pr for1.unroll
-                    else
-                      pr for1
-                    end
-                  }
-                  pr exp_fact0
-                  pr For(inode,1,@pnode){
-                    pr exp_fact1
-                    if @unroll then
-                      pr for_elauu1[1].unroll
-                      pr for_elbru1.unroll
-                    else
-                      pr for_elauu1[0]
-                      pr for_elbru1
-                    end
-                    pr For(jnode,1,@pnode){
-                      if @unroll then
-                        pr for_elauu2.unroll
-                      else
-                        pr for_elauu2
-                      end
-                    }
-                  }
-                }
-              }
-
-              block_kfl_lumped_2 = []
-              @dimensions.length.times{|i|
-                block_kfl_lumped_2[i] = lambda{
-                  pr For(igaus,1,@pgaus){
-                    pr exp_fact0
-                    pr For(inode,1,@pnode){
-                      pr exp_fact1
-                      if @unroll then
-                        pr for_elauu1[i].unroll
-                        pr for_elbru2[i].unroll
-                      else
-                        pr for_elauu1[i]
-                        pr for_elbru2[i]
-                      end
-                    }
-                  }
-                }
-              }
-
-              if_kfl_lumped_1 = lambda{ pr If(@ndime == 2 => lambda{}, :else => block_kfl_lumped_1) }      
-              if @unroll then
-                if_kfl_lumped_2 = lambda{ pr If(@ndime == 2 => block_kfl_lumped_2[0] , :else => block_kfl_lumped_2[1])}
-              else
-                if_kfl_lumped_2 = block_kfl_lumped_2[0]
-              end
-
-              main_block = lambda{ 
-                decl idime,jdime,igaus,inode,jnode,fact,idof,jdof unless @usage == :included
-                pr If(@kfl_lumped == 1 => if_kfl_lumped_1, @kfl_lumped == 2 => if_kfl_lumped_2) 
-              }
+              <<boast-nest4-body-expressions>>
+              <<boast-nest4-body-build-loops>>
+          <<boast-nest4-body-kfl-lumped>>
+              <<boast-nest4-body-unroll-kfl-lumped>>
+              <<boast-nest4-body-ifs>>
               
               construct(main_block)
             end
           end
         #+END_SRC
 **** Fifth nest
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+***** Body
+      Same principle as in [[boast-nest4-body-unroll-kfl-lumped][<<boast-nest4-body-unroll-kfl-lumped>>]], we unroll
+      according the values that can take =ndime= or not. And place the
+      code in =if= statement.
+      #+NAME: boast-nest5-body
+      #+BEGIN_SRC ruby
+        for1 = []
+        @dimensions.each{|dim|
+          for1[for1.length] = For(igaus,1,@pgaus){
+            pr For(inode,1,@pnode){
+              for2 = For(idime,1,dim){
+                pr idof[idime] === (inode-1)*dim + idime
+              }
+              if @unroll then 
+                pr for2.unroll 
+              else
+                pr for2
+              end
+              pr For(jnode,1,@pnode){
+                pr fact[1] === @gpvol[igaus] * @gpsha[jnode,igaus]
+                for2 = For(jdime,1,dim){
+                  pr fact[jdime+1] === fact[1] * @gpcar[jdime,inode,igaus]
+                  pr @elapu[jnode,idof[jdime]] === @elapu[jnode,idof[jdime]] + fact[jdime+1]
+                }
+                if @unroll then
+                  pr for2.unroll
+                else
+                  pr for2
+                end
+                for2 = For(jdime,1,dim){
+                  pr @elaup[idof[jdime],jnode] === @elaup[idof[jdime],jnode] - fact[jdime+1]
+                }
+                if @unroll then
+                  pr for2.unroll
+                else
+                  pr for2
+                end
+              }
+            }
+          }
+        }
+
+        main_block = lambda{
+          decl igaus,inode,jnode,idime,jdime,idof,fact unless @usage == :included
+          if @unroll then
+            pr If(@ndime == 2 => lambda{
+                    pr for1[0]
+                  }, else: lambda{
+                    pr for1[1]
+                  })  
+          else
+            pr for1[0]
+          end
+        }
+      #+END_SRC
+***** Class                                                       :Technical:
+      Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           class Nest5 < Subroutine
             def initialize(options, functions = nil)
               super("nest5",options,functions)
@@ -3265,61 +3202,37 @@ EOF
               idof = $idof
               fact = $fact
 
-              for1 = []
-              @dimensions.each{|dim|
-                for1[for1.length] = For(igaus,1,@pgaus){
-                  pr For(inode,1,@pnode){
-                    for2 = For(idime,1,dim){
-                      pr idof[idime] === (inode-1)*dim + idime
-                    }
-                    if @unroll then
-                      pr for2.unroll
-                    else
-                      pr for2
-                    end
-                    pr For(jnode,1,@pnode){
-                      pr fact[1] === @gpvol[igaus] * @gpsha[jnode,igaus]
-                      for2 = For(jdime,1,dim){
-                        pr fact[jdime+1] === fact[1] * @gpcar[jdime,inode,igaus]
-                        pr @elapu[jnode,idof[jdime]] === @elapu[jnode,idof[jdime]] + fact[jdime+1]
-                      }
-                      if @unroll then
-                        pr for2.unroll
-                      else
-                        pr for2
-                      end
-                      for2 = For(jdime,1,dim){
-                        pr @elaup[idof[jdime],jnode] === @elaup[idof[jdime],jnode] - fact[jdime+1]
-                      }
-                      if @unroll then
-                        pr for2.unroll
-                      else
-                        pr for2
-                      end
-                    }
-                  }
-                }
-              }
-
-              main_block = lambda{
-                decl igaus,inode,jnode,idime,jdime,idof,fact unless @usage == :included
-                if @unroll then
-                  pr If(@ndime == 2 => lambda{
-                          pr for1[0]
-                        }, else: lambda{
-                          pr for1[1]
-                        })  
-                else
-                  pr for1[0]
-                end
-              }
+              <<boast-nest5-body>>
               
               construct(main_block)
             end
           end
         #+END_SRC
 **** Sixth nest
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+***** Body
+      Same principle as in [[boast-nest1-body][<<boast-nest1-body>>]]
+      #+NAME: boast-nest6-body
+      #+BEGIN_SRC ruby
+        main_block = lambda{
+          decl igaus,inode,jnode,fact unless @usage == :included
+          pr If(@kfl_stabi_nsi != -1){
+            pr For(igaus,1,@pgaus){
+              pr For(inode,1,@pnode){
+                pr For(jnode,inode+1,@pnode){
+                  pr fact[2]             === @gpsp1_p[igaus] * @wgrgr[jnode,inode,igaus] * @gpvol[igaus]
+                  pr @elapp[jnode,inode] === @elapp[jnode,inode] + fact[2]
+                  pr @elapp[inode,jnode] === @elapp[inode,jnode] + fact[2]
+                }
+                pr fact[2]             === @gpsp1_p[igaus] * @wgrgr[inode,inode,igaus] * @gpvol[igaus]
+                pr @elapp[inode,inode] === @elapp[inode,inode] + fact[2]
+              }
+            }
+          }
+        }      
+      #+END_SRC
+***** Class                                                       :Technical:
+      Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           class Nest6 < Subroutine
             def initialize(options, functions = nil)
               super("nest6",options,functions)
@@ -3344,29 +3257,31 @@ EOF
               jnode = $jnode
               fact = $fact
               
-              main_block = lambda{
-                decl igaus,inode,jnode,fact unless @usage == :included
-                pr If(@kfl_stabi_nsi != -1){
-                  pr For(igaus,1,@pgaus){
-                    pr For(inode,1,@pnode){
-                      pr For(jnode,inode+1,@pnode){
-                        pr fact[2]             === @gpsp1_p[igaus] * @wgrgr[jnode,inode,igaus] * @gpvol[igaus]
-                        pr @elapp[jnode,inode] === @elapp[jnode,inode] + fact[2]
-                        pr @elapp[inode,jnode] === @elapp[inode,jnode] + fact[2]
-                      }
-                      pr fact[2]             === @gpsp1_p[igaus] * @wgrgr[inode,inode,igaus] * @gpvol[igaus]
-                      pr @elapp[inode,inode] === @elapp[inode,inode] + fact[2]
-                    }
-                  }
-                }
-              }
+              <<boast-nest6-body>>
 
               construct(main_block)
             end
           end
         #+END_SRC
 **** Seventh nest
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+***** Body
+      Same principle as in [[boast-nest1-body][<<boast-nest1-body>>]]
+      #+NAME: boast-nest7-body
+      #+BEGIN_SRC ruby
+        main_block = lambda {
+          decl fact,igaus,inode unless @usage == :included
+          pr For(igaus,1,@pgaus){
+            pr fact[2] === @penal_nsi * @gpvol[igaus]
+            pr For(inode,1,@pnode){
+              pr @elapp[inode,inode] === @elapp[inode,inode] + fact[2] * @gpsha[inode,igaus]
+              pr @elrbp[inode]       === @elrbp[inode]       + fact[2] * @gpsha[inode,igaus] * @elpre[inode,1]
+            }
+          }
+        }
+      #+END_SRC
+***** Class                                                       :Technical:
+      Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           class Nest7 < Subroutine
             def initialize(options, functions = nil)
               super("nest7",options,functions)
@@ -3391,24 +3306,169 @@ EOF
               igaus = $igaus
               inode = $inode
 
-              main_block = lambda {
-                decl fact,igaus,inode unless @usage == :included
-                pr For(igaus,1,@pgaus){
-                  pr fact[2] === @penal_nsi * @gpvol[igaus]
-                  pr For(inode,1,@pnode){
-                    pr @elapp[inode,inode] === @elapp[inode,inode] + fact[2] * @gpsha[inode,igaus]
-                    pr @elrbp[inode]       === @elrbp[inode]       + fact[2] * @gpsha[inode,igaus] * @elpre[inode,1]
-                  }
-                }
-              }
+              <<boast-nest7-body>>
 
               construct(main_block)
             end
           end
         #+END_SRC        
 **** Eighth nest
-        Maybe blocking can be interesting for the first nested loop.
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+***** Body
+      First, this nest uses the function =epsilon= for which a C macro
+      equivalent exists. For the FORTRAN version we can call directly
+      this function with BOAST by telling it this is an external
+      function with =register_funccall=. 
+      Second, the FORTRAN functions =tanh= and =min= can work with either
+      vector or scalar variables. Intrinsics exist for these
+      functions and BOAST provides support for them (=Tanh= and =Min=) by
+      calling the corresponding instruction whether working on scalar
+      or vector variables. However these Intrinsics only work with ICC
+      and we wrote scalar equivalent, they be found later in this
+      tutorial. For more convenience the call to either our scalar
+      versions or the BOAST versions have been encapsulated into the
+      lambdas =tanh= and =min=.
+      #+NAME: boast-nest8-body-functions
+      #+BEGIN_SRC ruby
+        register_funccall("epsilon") if get_lang == FORTRAN
+
+        tanh = lambda{|x|
+          if get_lang == FORTRAN or @vector_length < 2 then
+            return Tanh(x)
+          else
+            return @functions[:tanh].call(x)
+          end
+        }
+
+        min = lambda{|x,y|
+          if get_lang == FORTRAN then 
+            return Min( x, y )
+          else
+            if @vector_length > 1 then
+              return @functions[:min].call(x,y)
+            else
+              return Ternary(x < y, x, y)
+            end
+          end
+        }
+      #+END_SRC
+
+      As in [[boast-initialization][<<boast-initialization>>]] we used directly C code to initialize
+      the arrays: 
+      #+NAME: boast-nest8-body-init
+      #+BEGIN_SRC ruby
+              for_igaus = For(igaus,1,@pgaus){
+                if get_lang == FORTRAN then
+                  pr c1[1] === 0.0.to_var 
+                  pr c2[1] === 0.0.to_var 
+                  pr c3[1] === 0.0.to_var 
+                elsif get_lang == C
+                  code =<<EOF
+                  memset(c1,0,sizeof(c1));
+                  memset(c2,0,sizeof(c2));
+                  memset(c3,0,sizeof(c3));
+EOF
+                  get_output.print code
+                end
+                pr For(idime,1,@ndime){
+                  if get_lang == FORTRAN then
+                    pr c4[1] === 0.0.to_var
+                  elsif get_lang == C
+                    code =<<EOF
+                    memset(c4,0,sizeof(c4));
+EOF
+                    get_output.print code
+                  end
+      #+END_SRC
+
+      Like for =tanh= and =min= the Intrinsic for the exponential is only
+      available for the ICC so here we just replaced it with a
+      multiplication:
+      #+NAME: boast-nest8-body-pow
+      #+BEGIN_SRC ruby
+                  pr For(inode,1,@pnode){
+                    pr c4[1] === c4[1] + @agrau[inode,igaus] * @elvel[idime,inode,1]
+                  }
+                  pr c4[1] === @gpsp1[igaus] * c4[1]
+                  # Exponential intrinsics only works with ICC
+                  # pr c1[1] === c1[1] + ( @gpvep[idime,igaus] - c4[1] )**2
+                  pr c1[1] === c1[1] + ( @gpvep[idime,igaus] - c4[1] ) * ( @gpvep[idime,igaus] - c4[1] )
+                  pr c3[1] === c3[1] + @gpvep[idime,igaus] * @gpvep[idime,igaus]
+                  pr c2[1] === c2[1] + c4[1] * c4[1]
+                }
+
+      #+END_SRC
+
+      For square root no need to use scalar function when working on
+      vectors, the corresponding intrinsics are not only supported by
+      ICC: 
+      #+NAME: boast-nest8-body-sqrt
+      #+BEGIN_SRC ruby
+                pr c3[1]   === Sqrt( c2[1] ) + Sqrt( c3[1] )  
+                pr c1[1]   === Sqrt( c1[1] )
+      #+END_SRC
+
+      For the C version, we just need to use the C macro that gives
+      the epsilon: 
+      #+NAME: boast-nest8-body-epsilon
+      #+BEGIN_SRC ruby
+                if get_lang == FORTRAN then
+                  pr beta[1] === c1[1] / ( c3[1] + epsilon(1.0.to_var) )
+                elsif get_lang == C
+                  code =<<EOF
+                  beta[0] = c1[0] / ( c3[0] + DBL_EPSILON );
+EOF
+                  get_output.print code
+                end
+      #+END_SRC
+
+      For the call to min we need to use Set, for the 1.0 value, to
+      convert it as a vector if work on vectors. For tanh there is
+      need as everything is done implicitly:
+      #+NAME: boast-nest8-body-c-calls
+      #+BEGIN_SRC ruby
+                pr If(@kfl_limit_nsi == 1 => lambda{
+                        pr alpha[1] === min.call( Set(1.0.to_var, alpha), 2.0.to_var * ( 1.0.to_var  - beta[1] ) )
+                      }, @kfl_limit_nsi == 2 => lambda{
+                        pr alpha[1] === 0.5.to_var * ( tanh.call( 20.0.to_var * ( beta[1] - 0.8.to_var ) ) + 1.0.to_var )
+                      })              
+      #+END_SRC
+
+      The following is as previously, we close the for loop opened at
+      the beginning and we build the subroutine: 
+      #+NAME: boast-nest8-body-end
+      #+BEGIN_SRC ruby
+                pr For(idime,1,@ndime){
+                  pr @gpvep[idime,igaus] === alpha[1] * @gpvep[idime,igaus]
+                }
+              }
+
+              if get_lang == C then
+                code =<<EOF
+                memset(gpvep,0,sizeof(#{@gpvep.type.decl}) * ndime * pgaus);
+EOF
+              end
+
+              main_block = lambda{
+                decl igaus,idime,inode,c1,c2,c3,c4,beta,alpha unless @usage == :included
+
+                pr If( @kfl_stabi_nsi == -1 => lambda{
+                         if get_lang == FORTRAN then
+                           pr @gpvep === 0.0
+                         elsif get_lang == C
+                           get_output.print code
+                         end           
+                       }, @kfl_limit_nsi == -1 => lambda{
+                         if get_lang == FORTRAN then
+                           pr @gpvep === 0.0
+                         elsif get_lang == C
+                           get_output.print code
+                         end           
+                       }, @kfl_limit_nsi > 0 => lambda{ pr for_igaus } )
+              }
+      #+END_SRC
+***** Class                                                       :Technical:
+      Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           class Nest8 < Subroutine
             def initialize(options, functions = nil)
               super("nest8",options,functions)
@@ -3440,142 +3500,22 @@ EOF
               beta = $beta
               alpha = $alpha
 
-              register_funccall("epsilon")
-
-              tanh = lambda{|x|
-                if get_lang == FORTRAN
-                  return Tanh(x)
-                else
-                  return @functions[:tanh].call(x)
-                end
-              }
-
-              min = lambda{|x,y|
-                if get_lang == FORTRAN then
-                  return Min( x, y )
-                else
-                  if @vector_length > 1 then
-                    return @functions[:min].call(x,y)
-                  else
-                   return Ternary(x < y, x, y)
-                  end
-                end
-              }
-
-              for_igaus = For(igaus,1,@pgaus){
-                if get_lang == FORTRAN then
-                  pr c1[1] === 0.0.to_var 
-                  pr c2[1] === 0.0.to_var 
-                  pr c3[1] === 0.0.to_var 
-                elsif get_lang == C
-                  code =<<EOF
-                  memset(c1,0,sizeof(c1));
-                  memset(c2,0,sizeof(c2));
-                  memset(c3,0,sizeof(c3));
-EOF
-                  get_output.print code
-                end
-                pr For(idime,1,@ndime){
-                  if get_lang == FORTRAN then
-                    pr c4[1] === 0.0.to_var
-                  elsif get_lang == C
-                    code =<<EOF
-                    memset(c4,0,sizeof(c4));
-EOF
-                    get_output.print code
-                  end
-                  pr For(inode,1,@pnode){
-                    pr c4[1] === c4[1] + @agrau[inode,igaus] * @elvel[idime,inode,1]
-                  }
-                  pr c4[1] === @gpsp1[igaus] * c4[1]
-                  # Exponential intrinsics works only with ICC
-                  # pr c1[1] === c1[1] + ( @gpvep[idime,igaus] - c4[1] )**2
-                  pr c1[1] === c1[1] + ( @gpvep[idime,igaus] - c4[1] ) * ( @gpvep[idime,igaus] - c4[1] )
-                  pr c3[1] === c3[1] + @gpvep[idime,igaus] * @gpvep[idime,igaus]
-                  pr c2[1] === c2[1] + c4[1] * c4[1]
-                }
-                
-                pr c3[1]   === Sqrt( c2[1] ) + Sqrt( c3[1] )  
-                pr c1[1]   === Sqrt( c1[1] )
-                if get_lang == FORTRAN then
-                  pr beta[1] === c1[1] / ( c3[1] + epsilon(1.0.to_var) )
-                elsif get_lang == C
-                  code =<<EOF
-                  beta[0] = c1[0] / ( c3[0] + DBL_EPSILON );
-EOF
-                  get_output.print code
-                end
-                
-                pr If(@kfl_limit_nsi == 1 => lambda{
-                        pr alpha[1] === min.call( Set(1.0.to_var, alpha), 2.0.to_var * ( 1.0.to_var  - beta[1] ) )
-                      }, @kfl_limit_nsi == 2 => lambda{
-                        # Tanh works only with ICC
-                        pr alpha[1] === 0.5.to_var * ( tanh.call( 20.0.to_var * ( beta[1] - 0.8.to_var ) ) + 1.0.to_var )
-                      })
-                pr For(idime,1,@ndime){
-                  pr @gpvep[idime,igaus] === alpha[1] * @gpvep[idime,igaus]
-                }
-              }
-              
-              if get_lang == C then
-                code =<<EOF
-                memset(gpvep,0,sizeof(#{@gpvep.type.decl}) * ndime * pgaus);
-EOF
-              end
-
-              main_block = lambda{
-                decl igaus,idime,inode,c1,c2,c3,c4,beta,alpha unless @usage == :included
-
-                pr If( @kfl_stabi_nsi == -1 => lambda{
-                         if get_lang == FORTRAN then
-                           pr @gpvep === 0.0
-                         elsif get_lang == C
-                           get_output.print code
-                         end           
-                       }, @kfl_limit_nsi == -1 => lambda{
-                         if get_lang == FORTRAN then
-                           pr @gpvep === 0.0
-                         elsif get_lang == C
-                           get_output.print code
-                         end           
-                       }, @kfl_limit_nsi > 0 => lambda{ pr for_igaus } )
-              }
+              <<boast-nest8-body-functions>>
+          <<boast-nest8-body-init>>
+              <<boast-nest8-body-pow>>
+              <<boast-nest8-body-sqrt>>
+          <<boast-nest8-body-epsilon>>
+              <<boast-nest8-body-c-calls>>
+          <<boast-nest8-body-end>>
 
               construct(main_block)
             end
           end
         #+END_SRC        
 **** Nineth nest
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
-          class Nest9 < Subroutine
-            def initialize(options, functions = nil)
-              super("nest9",options,functions)
-              
-              # ins
-              @ndime = Arguments.copy($ndime)
-              @pgaus = Arguments.copy($pgaus)
-              @gpsp1_p = Arguments.copy($gpsp1_p)
-              @gprhs = Arguments.copy($gprhs)
-              @gpden = Arguments.copy($gpden)
-              @dtsgs = Arguments.copy($dtsgs)
-              @gpsp1_v = Arguments.copy($gpsp1_v)
-              @gpsgs = Arguments.copy($gpsgs)
-              @kfl_sgsti_nsi = Arguments.copy($kfl_sgsti_nsi)
-              @kfl_stabi_nsi = Arguments.copy($kfl_stabi_nsi)
-
-              # inouts
-              @gpgrp = Arguments.copy($gpgrp)
-              @gpvep = Arguments.copy($gpvep)
-
-              @args.push @ndime,@pgaus,@gpsp1_p,@gprhs,@gpden,@dtsgs,@gpsp1_v,@gpsgs,@kfl_sgsti_nsi,@kfl_stabi_nsi,@gpgrp,@gpvep
-            end
-            def generate
-              # local
-              igaus = $igaus
-              idime = $idime
-              fact = $fact
-              fact1_p = $fact1_p
-
+***** Body
+      #+NAME: boast-nest9-body
+      #+BEGIN_SRC ruby
               for_igaus = []
               for_igaus[0] = []
               for_igaus[1] = []
@@ -3641,6 +3581,40 @@ EOF
                         get_output.print code
                       }, :else => block)
               }
+      
+      #+END_SRC
+***** Class                                                       :Technical:
+        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+          class Nest9 < Subroutine
+            def initialize(options, functions = nil)
+              super("nest9",options,functions)
+              
+              # ins
+              @ndime = Arguments.copy($ndime)
+              @pgaus = Arguments.copy($pgaus)
+              @gpsp1_p = Arguments.copy($gpsp1_p)
+              @gprhs = Arguments.copy($gprhs)
+              @gpden = Arguments.copy($gpden)
+              @dtsgs = Arguments.copy($dtsgs)
+              @gpsp1_v = Arguments.copy($gpsp1_v)
+              @gpsgs = Arguments.copy($gpsgs)
+              @kfl_sgsti_nsi = Arguments.copy($kfl_sgsti_nsi)
+              @kfl_stabi_nsi = Arguments.copy($kfl_stabi_nsi)
+
+              # inouts
+              @gpgrp = Arguments.copy($gpgrp)
+              @gpvep = Arguments.copy($gpvep)
+
+              @args.push @ndime,@pgaus,@gpsp1_p,@gprhs,@gpden,@dtsgs,@gpsp1_v,@gpsgs,@kfl_sgsti_nsi,@kfl_stabi_nsi,@gpgrp,@gpvep
+            end
+            def generate
+              # local
+              igaus = $igaus
+              idime = $idime
+              fact = $fact
+              fact1_p = $fact1_p
+
+          <<boast-nest9-body>>
               
               construct(main_block)
             end
@@ -3870,8 +3844,9 @@ EOF
       }          
     #+END_SRC
 *** C equivalents functions                                       :Technical:
-    Because in C there are no equivalent of the following functions we
-    need to write them.
+    Because in C there are no equivalent of the following functions,
+    or intrinsics we need to write them.
+    <<boast-c-functions>>
 **** Maxval
         #+NAME: boast-generate-maxval
         #+BEGIN_SRC ruby
@@ -3905,7 +3880,6 @@ EOF
              y3 = Real("y", :vector_length => @opts[:vector_length])
 
              @p_tanh = Procedure("Tanh", [x3], :return => y3){
-               register_funccall("tanh")
                decl i = Int("i")
                decl tmp1 = Real("tmp1", :dim => [Dim(@opts[:vector_length])], :allocate => true)
                decl tmp2 = Real("tmp2", :dim => [Dim(@opts[:vector_length])], :allocate => true)
@@ -3913,7 +3887,7 @@ EOF
                pr tmp1[1] === x3
 
                pr For(i,1,@opts[:vector_length]){
-                 pr tmp2[i] === tanh(tmp1[i])
+                 pr tmp2[i] === Tanh(tmp1[i])
                }
                pr y3 === tmp2[1] 
              }
@@ -3927,7 +3901,6 @@ EOF
              y4 = Real("y", :vector_length => @opts[:vector_length])
 
              @p_sqrt = Procedure("Sqrt", [x4], :return => y4){
-               register_funccall("sqrt")
                decl i = Int("i")
                decl tmp1 = Real("tmp1", :dim => [Dim(@opts[:vector_length])], :allocate => true)
                decl tmp2 = Real("tmp2", :dim => [Dim(@opts[:vector_length])], :allocate => true)
@@ -3935,7 +3908,7 @@ EOF
                pr tmp1[1] === x4
 
                pr For(i,1,@opts[:vector_length]){
-                 pr tmp2[i] === sqrt(tmp1[i])
+                 pr tmp2[i] === Sqrt(tmp1[i])
                }
                pr y4 === tmp2[1] 
              }
@@ -3968,7 +3941,9 @@ EOF
          #+END_SRC
 *** Subroutine instanciation                                      :Technical:
     The subroutines are created by simply creating instances and
-    generating the procedure.
+    generating the procedure. When a user defined functions is used by
+    a subroutine it need to be referenced by the Procedure like it is
+    the case for the nest 2,8,10 and 11:
     #+NAME: boast-subroutines-instanciate
     #+BEGIN_SRC ruby
       nests = {}
@@ -3988,8 +3963,8 @@ EOF
       }
     #+END_SRC
 *** Frame to generate the kernel                                  :Technical:
-    However the subroutine has been previously generated the code has
-    not been printed yet it is done why the method =call= of the subroutine.
+    However the subroutines have been previously generated the code has
+    not been printed yet it is done using the method =call= of the subroutines.
         #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
           class KSplitBoast < KSplitOss
             def generate
@@ -4051,7 +4026,7 @@ EOF
 
 # Local Variables:
 # eval:    (require 'org-install)
-# eval:    (org-babel-do-load-languages 'org-babel-load-languages '( (sh . t) (R . t) (perl . t) (ditaa . t) ))
+# eval:    (org-babel-do-load-languages 'org-babel-load-languages '( (sh . t) (ruby . t) (perl . t) (ditaa . t) ))
 # eval:    (setq org-confirm-babel-evaluate nil)
 # eval:    (unless (boundp 'org-latex-classes) (setq org-latex-classes nil))
 # eval:    (add-to-list 'org-latex-classes '("memoir" "\\documentclass[smallextended]{memoir} \n \[NO-DEFAULT-PACKAGES]\n \[EXTRA]\n  \\usepackage{graphicx}\n  \\usepackage{hyperref}" ("\\chapter{%s}" . "\\chapter*{%s}") ("\\section{%s}" . "\\section*{%s}") ("\\subsection{%s}" . "\\subsection*{%s}")                       ("\\subsubsection{%s}" . "\\subsubsection*{%s}")                       ("\\paragraph{%s}" . "\\paragraph*{%s}")                       ("\\subparagraph{%s}" . "\\subparagraph*{%s}")))
@@ -4061,6 +4036,7 @@ EOF
 # eval:   (setq org-export-babel-evaluate nil)
 # eval:   (setq ispell-local-dictionary "english")
 # eval:   (eval (flyspell-mode t))
+# eval:    (setq org-babel-use-quick-and-dirty-noweb-expansion t)
 # eval:    (setq org-latex-listings 'minted)
 # eval:    (setq org-latex-minted-options '(("bgcolor" "white") ("style" "tango") ("numbers" "left") ("numbersep" "5pt")))
 # End:
