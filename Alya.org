@@ -9,23 +9,28 @@
   Kernels. Here, we focus on the kernel 
   =nsi_element_assembly_split_oss= which is a kernel assembly of Navier
   Stokes equations using the split OSS Variational Multiscale Model.
-  This tutorial is written using the org-mode of emacs and following
-  the litterate programming style. Each part of the code used to
-  generate the kernel is explained step by step and the .org version
-  of this tutorial (available here:
+  This tutorial is written using the org-mode of Emacs, it follows
+  the literate programming style and contains the entire source code
+  to generate the kernel. The source code is split into blocks which
+  are explained step by step. Two different kinds of sections compose
+  this tutorial, the first kind explains how the core of the kernel is
+  ported with BOAST, this is the description of the kernel. The second
+  kind addresses more technical aspects such as assembling all the
+  different pieces of the kernel together and is marked by the tag
+  *technical*. As the code is split this way, code blocks are 
+  referenced by =<<some-block>>= and are included in other code blocks
+  using org-mode functionality. 
+
+  The .org version of this tutorial (available here:
   https://github.com/swhatelse/Alya/blob/master/org/Tutorial.org) can
   be used to generate the necessary ruby files to generate the
-  kernel. 
-  Two different kinds of sections compose this tutorial, the first kind
-  explains how the core of the kernel is ported with BOAST. The second
-  kind addresses more technical aspects such as assembling all the
-  different pieces of the kernel together and can be recognized by the
-  *technical* tag.
+  kernel by using the org-mode tangling function by press C-c C-v t.
 * Original FORTRAN source code
-  This section contains 2 versions FORTRAN source code of the kernel
-  =nsi_element_assembly_split_oss=. The version 1 has only been kept for
-  information purpose and only the second version is used as reference
-  implementation to check the BOAST generated version. 
+  This section contains 2 FORTRAN source code versions of the kernel
+  =nsi_element_assembly_split_oss=. The version 1 is deprecated and has
+  only been kept for information purpose. Only the second version
+  is used as reference implementation to check the BOAST generated
+  version.  
 ** V1                                                           :deprecated:
      #+BEGIN_SRC fortran
              subroutine nsi_element_assembly_split_oss(&
@@ -1123,36 +1128,35 @@
   language and the meta-programming style.
   The kernel =nsi_element_assembly_split_oss= contains 11 loop nests
   that we isolated to eases the porting. This gave us the possibility
-  to test them separately, extracted them in different subroutine that
-  can be either pasted in the main kernel procedure, either inlined or
-  simply called as normal function. And this also gave the possibility
-  to bench them independently.
+  to test and bench them separately and extract them into different
+  subroutine that can be either pasted in the main kernel procedure,
+  either inlined or simply called as normal function. 
 ** BOAST preparation
-  For the both implementations we need to tell BOAST what are the
+  For the both implementations we need to tell to BOAST what are the
   parameters of the kernel.
-*** Parameters definition
-    For more convenience all the variables used by
-    =nsi_element_assembly_split_oss= (including local variables) are
-    referenced in the following module. They are used for the kernel
-    declaration of the reference implementation, the BOAST
-    implementation and the different subroutines. When a variable is
-    needed by the kernel it can be used as it is. However when needed
-    by a subroutine, it must be asked by the =copy= function. Indeed a 
-    subroutine may need a variable but with a different direction than
-    originally defined. For instance the =agrau= variable is defined
-    as =:out= by the kernel but a subroutine may need to read only this
-    variable and only the =:in= direction is necessary. Thus =copy=
-    returns either directly the variable if there is no need to change
-    the original direction or a copy in a different direction than the
-    original one direction is asked. The reason why a copy is needed
-    when changing the original direction of a variable is that it
-    would impact the declaration of all the procedures using this
-    variable. 
-        #+BEGIN_SRC ruby :tangle /tmp/arguments.rb
+*** Parameters definition                                         :Technical:
+    As the different implementations (reference and BOAST) of the
+    kernel and the different loop nests encapsulated into subroutines
+    share common variable definition, the definition of all the
+    variables used by =nsi_element_assembly_split_oss= (including local
+    variables) are centralized in the following module. When a
+    variable is needed by the main routine (the kernel), it can be
+    used as it is. However when needed by a subroutine, it must be
+    asked by the =copy= function. Indeed a subroutine may need a
+    variable but with a different direction than originally
+    defined. For instance the =agrau= variable is defined as =:out= by the
+    kernel but a subroutine may need to read only this variable and
+    only the =:in= direction is necessary. Thus =copy= returns either
+    directly the variable if there is no need to change the original
+    direction or a copy in a different direction than the original one
+    direction is asked. The reason why a copy is needed when changing
+    the original direction of a parameter is that otherwise it will
+    impact the declaration of all the procedures using this parameter. 
+        #+BEGIN_SRC ruby :tangle ../src/boast/Common/Parameters.rb
           require 'BOAST'
           include BOAST
 
-          module Arguments
+          module Parameters
             $ndime         = Int("ndime", :dir => :in )
             $kfl_lumped    = Int("kfl_lumped",    :dir => :in)
             $mnode         = Int("mnode",         :dir => :in)
@@ -1169,6 +1173,7 @@
             $kfl_press_nsi = Int("kfl_press_nsi", :dir => :in)
             $kfl_p1ve2_nsi = Int("kfl_p1ve2_nsi", :dir => :in)
             $kfl_linea_nsi = Int("kfl_linea_nsi", :dir => :in)
+            $pabdf_nsi     = Real("pabdf_nsi",    :dir => :in, :dim => [Dim()])
             $kfl_confi_nsi = Int("kfl_confi_nsi", :dir => :in)
             $nbdfp_nsi     = Int("nbdfp_nsi",     :dir => :in)
             $kfl_sgsti_nsi = Int("kfl_sgsti_nsi", :dir => :in)
@@ -1194,67 +1199,120 @@
             def self.initialize(vector_length)
               allocate = get_lang == C ? true : false
 
-              $gpden     = Real("gpden",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pgaus)])
-              $gpvis     = Real("gpvis",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pgaus)])              
-              $gppor     = Real("gppor",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pgaus)])
-              $gpsp1     = Real("gpsp1",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pgaus)])
-              $gpsp2     = Real("gpsp2",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pgaus)])
-              $gpvol     = Real("gpvol",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pgaus)])
-              $gpsha     = Real("gpsha",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)])
-              $gpcar     = Real("gpcar",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($ndime),Dim($mnode),Dim($pgaus)])
-              $gpadv     = Real("gpadv",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
-              $gpvep     = Real("gpvep",            :dir => :inout , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
-              $gpgrp     = Real("gpgrp",            :dir => :inout , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
-              $gprhs     = Real("gprhs",            :dir => :inout , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
-              $gprhc     = Real("gprhc",            :dir => :inout , :vector_length => vector_length, :dim => [Dim($pgaus)])
-              $gpvel     = Real("gpvel",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus),Dim()])
-              $gpsgs     = Real("gpsgs",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus),Dim()])
-              $elvel     = Real("elvel",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pnode),Dim()])
-              $elpre     = Real("elpre",            :dir => :in    , :vector_length => vector_length, :dim => [Dim($pnode),Dim()])
-              $elbub     = Real("elbub",            :dir => :in    , :vector_length => vector_length, :dim => [Dim(1)])
+              $gpden     = Real("gpden",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpvis     = Real("gpvis",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])              
+              $gppor     = Real("gppor",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpgvi     = Real("gpgvi",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+              $gptt1     = Real("gptt1",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gptt2     = Real("gptt2",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gplap     = Real("gplap",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)])
+              $gphes     = Real("gphes",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ntens),Dim($mnode),Dim($pgaus)])
+              $gprhs_sgs = Real("gprhs_sgs", :dir => :inout,  :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+              $gprh2     = Real("gprh2",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $rmomu     = Real("rmomu",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)])
+              $rcont     = Real("rcont",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ndime),Dim($pnode),Dim($pgaus)])
+              $gpsp1     = Real("gpsp1",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpsp2     = Real("gpsp2",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpvol     = Real("gpvol",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpsha     = Real("gpsha",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)])
+              $gpcar     = Real("gpcar",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ndime),Dim($mnode),Dim($pgaus)])
+              $gpadv     = Real("gpadv",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+              $gpvep     = Real("gpvep",     :dir => :inout , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+              $gpgrp     = Real("gpgrp",     :dir => :inout , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+              $gprhs     = Real("gprhs",     :dir => :inout , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+              $gprhc     = Real("gprhc",     :dir => :inout , :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpvel     = Real("gpvel",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus),Dim()])
+              $gpsgs     = Real("gpsgs",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus),Dim()])
+              $elvel     = Real("elvel",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($ndime),Dim($pnode),Dim()])
+              $elpre     = Real("elpre",     :dir => :in,     :vector_length => vector_length, :dim => [Dim($pnode),Dim()])
+              $elbub     = Real("elbub",     :dir => :in,     :vector_length => vector_length, :dim => [Dim(1)])
 
-              $wgrgr     = Real("wgrgr",            :dir => :out   ,:vector_length => vector_length, :dim => [Dim($pnode),Dim($pnode),Dim($pgaus)])
-              $agrau     = Real("agrau",            :dir => :out   ,:vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)])
+              $wgrgr     = Real("wgrgr",     :dir => :out,    :vector_length => vector_length, :dim => [Dim($pnode),Dim($pnode),Dim($pgaus)])
+              $agrau     = Real("agrau",     :dir => :out,    :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)])
 
               # Matrices
-              $elauu     = Real("elauu",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($pnode*$ndime),Dim($pnode*$ndime)])
-              $elaup     = Real("elaup",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($pnode*$ndime),Dim($pnode)])
-              $elapp     = Real("elapp",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($pnode),Dim($pnode)])
-              $elapu     = Real("elapu",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($pnode),Dim($pnode*$ndime)])
-              $elrbu     = Real("elrbu",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pnode)])
-              $elrbp     = Real("elrbp",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($pnode)])
+              $elauu = Real("elauu", :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode*$ndime),Dim($pnode*$ndime)])
+              $elaup = Real("elaup", :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode*$ndime),Dim($pnode)])
+              $elapp = Real("elapp", :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode),Dim($pnode)])
+              $elapu = Real("elapu", :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode),Dim($pnode*$ndime)])
+              $elrbu = Real("elrbu", :dir => :out, :vector_length => vector_length, :dim => [Dim($ndime),Dim($pnode)])
+              $elrbp = Real("elrbp", :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode)])
+              $rmom2 = Real("rmom2", :dir => :in,  :vector_length => vector_length, :dim => [Dim($ndime),Dim($ndime),Dim($pnode),Dim($pgaus)])
+              $gpst1 = Real("gpst1", :dir => :in,  :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpgve = Real("gpgve", :dir => :in,  :vector_length => vector_length, :dim => [Dim($ndime),Dim($ndime),Dim($pgaus)])
+              $ellum = Real("ellum", :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode)])
+              $gppre = Real("gppre", :dir => :in,  :vector_length => vector_length, :dim => [Dim($pgaus)]) 
+
               # Others
-              $dtinv_loc = Real("dtinv_loc",        :dir => :in    , :vector_length => vector_length, :dim => [Dim(1)])
-              $dtsgs     = Real("dtsgs",            :dir => :in    , :vector_length => vector_length, :dim => [Dim(1)])
-              $pbubl     = Int("pbubl",             :dir => :in    , :vector_length => vector_length, :dim => [Dim(1)])
-              $gpsha_bub = Real("gpsha_bub",        :dir => :in    , :vector_length => vector_length, :dim => [Dim($pgaus)])
-              $gpcar_bub = Real("gpcar_bub",        :dir => :in    , :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+              $dtinv_loc = Real("dtinv_loc", :dir => :in, :vector_length => vector_length, :dim => [Dim(1)])
+              $dtsgs     = Real("dtsgs",     :dir => :in, :vector_length => vector_length, :dim => [Dim(1)])
+              $pbubl     = Int("pbubl",      :dir => :in, :vector_length => vector_length, :dim => [Dim(1)])
+              $gpsha_bub = Real("gpsha_bub", :dir => :in, :vector_length => vector_length, :dim => [Dim($pgaus)])
+              $gpcar_bub = Real("gpcar_bub", :dir => :in, :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)])
+
               # Enrichement Element matrices
-              $elauq     = Real("elauq",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($pnode*$ndime),Dim(1)])
-              $elapq     = Real("elapq",            :dir => :out   , :vector_length => vector_length, :dim => [Dim($pnode),Dim(1)])
-              $elaqu     = Real("elaqu",            :dir => :out   , :vector_length => vector_length, :dim => [Dim(1),Dim($pnode*$ndime)])
-              $elaqp     = Real("elaqp",            :dir => :out   , :vector_length => vector_length, :dim => [Dim(1),Dim($pnode)])
-              $elaqq     = Real("elaqq",            :dir => :out   , :vector_length => vector_length, :dim => [Dim(1),Dim(1)])
-              $elrbq     = Real("elrbq",            :dir => :out   , :vector_length => vector_length, :dim => [Dim(1)])
+              $elauq     = Real("elauq",     :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode*$ndime),Dim(1)])
+              $elapq     = Real("elapq",     :dir => :out, :vector_length => vector_length, :dim => [Dim($pnode),Dim(1)])
+              $elaqu     = Real("elaqu",     :dir => :out, :vector_length => vector_length, :dim => [Dim(1),Dim($pnode*$ndime)])
+              $elaqp     = Real("elaqp",     :dir => :out, :vector_length => vector_length, :dim => [Dim(1),Dim($pnode)])
+              $elaqq     = Real("elaqq",     :dir => :out, :vector_length => vector_length, :dim => [Dim(1),Dim(1)])
+              $elrbq     = Real("elrbq",     :dir => :out, :vector_length => vector_length, :dim => [Dim(1)])
 
               # Locals
+              $ivect  = Int("ivect")
+              $kdime  = Int("kdime")
+              $xvis2  = Real("xvis2")
+              $xvisc  = Real("xvisc")
+              $one_rp = Real("one_rp")
+              $p1ve2  = Real("p1ve2",        :vector_length => vector_length, :dim => [Dim($ndime),Dim($ndime),Dim($pnode),Dim($pgaus)], :allocate => allocate)
+              $p1vec  = Real("p1vec",        :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)], :allocate => allocate)
+              $p2vec  = Real("p2vec",        :vector_length => vector_length, :dim => [Dim($ndime),Dim($pnode),Dim($pgaus)], :allocate => allocate)
+              $p2sca  = Real("p2sca",        :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)], :allocate => allocate)
+              $wgrvi  = Real("wgrvi",        :vector_length => vector_length, :dim => [Dim($pnode),Dim($pgaus)], :allocate => allocate)
+
+              $factx     = Real("factx",     :vector_length => vector_length)
+              $facty     = Real("facty",     :vector_length => vector_length)
+              $facx1     = Real("facx1",     :vector_length => vector_length)
+              $facy1     = Real("facy1",     :vector_length => vector_length)
+              $ugraN     = Real("ugraN",     :vector_length => vector_length)
+              $gramugraN = Real("gramugraN", :vector_length => vector_length)
+              $penal     = Real("penal",     :vector_length => vector_length)
+              $gprhh     = Real("gprhh",     :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)], :allocate => allocate)
+              $taupr     = Real("taupr",     :vector_length => vector_length, :dim => [Dim($pgaus)], :allocate => allocate)
+              $gpveo     = Real("gpveo",     :vector_length => vector_length, :dim => [Dim($ndime)], :allocate => allocate)
+              $gpcar1ji  = Real("gpcar1ji",  :vector_length => vector_length)
+              $gpcar2ji  = Real("gpcar2ji",  :vector_length => vector_length)
+              $gpcar3ji  = Real("gpcar3ji",  :vector_length => vector_length)
+              $p2sca_bub = Real("p2sca_bub", :vector_length => vector_length, :dim => [Dim($pgaus)], :allocate => allocate)
+              $p2vec_bub = Real("p2vec_bub", :vector_length => vector_length, :dim => [Dim($ndime),Dim($pgaus)], :allocate => allocate)
+
+              for i in 1..3 do
+                for j in 1..3 do 
+                  eval '$elauu#{i}#{j} = Real("elauu#{i}#{j}", :vector_length => vector_length, :dim => [Dim(4*((pnode+3)/4)), Dim($pnode)], :allocate => allocate)'
+                end
+              end
+
+              for i in 1..4 do
+                eval '$factvec#{i} = Real("factvec#{i}", :vector_length => vector_length, :dim=> [Dim(4*((pnode+3)/4))], :allocate => allocate)'
+              end
+
               $gpsp1_p   = Real("gpsp1_p",   :vector_length => vector_length, :dim => [Dim($pgaus)], :allocate => allocate)
               $gpsp1_v   = Real("gpsp1_v",   :vector_length => vector_length, :dim => [Dim($pgaus)], :allocate => allocate)
               $gpsp2_v   = Real("gpsp2_v",   :vector_length => vector_length, :dim => [Dim($pgaus)], :allocate => allocate)
-              $c1        = Real("c1",        :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
-              $c2        = Real("c2",        :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
-              $c3        = Real("c3",        :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
-              $c4        = Real("c4",        :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
-              $alpha     = Real("alpha",     :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
-              $beta      = Real("beta",      :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
+              $c1        = Real("c1",        :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
+              $c2        = Real("c2",        :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
+              $c3        = Real("c3",        :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
+              $c4        = Real("c4",        :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
+              $alpha     = Real("alpha",     :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
+              $beta      = Real("beta",      :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
 
-              $gpveo     = Real("gpveo",     :vector_length => vector_length, :dim => [Dim(3)], :allocate => allocate)
-              $fact1_p   = Real("fact1_p",   :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
-              $dtinv_mod = Real("dtinv_mod", :vector_length => vector_length, :dim => [Dim(1)], :allocate => allocate)
-              $fact = Real('fact',           :vector_length => vector_length, :dim => [Dim(9)], :allocate => allocate)
+              $gpveo     = Real("gpveo",     :vector_length => vector_length, :dim => [Dim(3)],      :allocate => allocate)
+              $fact1_p   = Real("fact1_p",   :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
+              $dtinv_mod = Real("dtinv_mod", :vector_length => vector_length, :dim => [Dim(1)],      :allocate => allocate)
+              $fact      = Real('fact',      :vector_length => vector_length, :dim => [Dim(9)],      :allocate => allocate)
 
-              $idof = Int("idof", :dim => [Dim(3)], :allocate => allocate)
-              $jdof = Int("jdof", :dim => [Dim(3)], :allocate => allocate)
+              $idof      = Int("idof", :dim => [Dim(3)], :allocate => allocate)
+              $jdof      = Int("jdof", :dim => [Dim(3)], :allocate => allocate)
             end
 
             def self.copy(arg, direction = nil)
@@ -1265,7 +1323,8 @@
                 return copy
               end
             end
-          end  
+          end
+
         #+END_SRC
 *** BOAST Kernel declaration
     For each implementation we need to declare the prototype of the
@@ -1275,7 +1334,7 @@
      the module =Argument.=
      #+NAME: common-declare-parameters
      #+BEGIN_SRC ruby
-       Arguments.initialize(@opts[:vector_length])
+       Parameters.initialize(@opts[:vector_length])
        @args = []
        @args.push @ndime         = $ndime
        @args.push @kfl_lumped    = $kfl_lumped
@@ -1354,8 +1413,7 @@
      #+NAME: common-declare-procedure
      #+BEGIN_SRC ruby
        def declare_procedure(functions = nil)
-         p = Procedure("nsi_element_assembly_split_oss", @args, :functions => functions)
-         return p
+         return Procedure("nsi_element_assembly_split_oss", @args, :functions => functions)
        end
      #+END_SRC
 **** Kernel wrapper                                               :Technical:
@@ -1363,10 +1421,10 @@
      implementation, thus, the following class is used to encapsulate
      the different implementation of the kernel by gathering the
      parameters declaration and the generation of the procedure header.
-     #+BEGIN_SRC ruby :tangle /tmp/KSplitOss.rb :noweb tangle
-       require '/tmp/arguments'
+     #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOss.rb :noweb tangle
+       require_relative '../Common/Parameters.rb'
        class KSplitOss
-         include Arguments
+         include Parameters
          attr_reader :kernel
 
          def initialize(options)
@@ -1380,11 +1438,12 @@
        end
      #+END_SRC
 ** Generate reference implementation 
-  Here we simply reuse the FORTRAN code that manipulate as string.
-  For convenience purpose we replaced the macro =VECTOR_LENGTH= and
-  =DEF_VECT= by ruby variable =$p_vector_length= and =$p_def_vect= that will
-  either use =DEF_VECT= and =VECTOR_LENGTH= or either paste directly the
-  corresponding values depending to the options passed to the kernel.
+  Here we simply reuse the FORTRAN code that we simply manipulate as
+  string. For convenience purpose we replaced the macro =VECTOR_LENGTH=
+  and =DEF_VECT= by ruby variable =$p_vector_length= and =$p_def_vect= that
+  will either use =DEF_VECT= and =VECTOR_LENGTH= or either paste directly
+  the corresponding values depending to the options passed to the
+  kernel.
 *** Mocks                                                         :Technical:
         Some variables/functions are not available so we need to fake
         them like it is the case with =pabdf_nsi= :
@@ -1430,9 +1489,10 @@
            return parameters
          end
        #+END_SRC
-*** Function declaration:
+*** Function declaration
         Here by calling =gen_def_parameters= we just paste the code of
-        =def_parameters= 
+        =def_parameters= just between the function header and the
+        parameters declaration. 
         #+NAME: generate-ref-declaration
         #+BEGIN_SRC ruby           
           def generate_ref_declaration
@@ -2002,8 +2062,8 @@
           EOF
         #+END_SRC
 **** Frame to generate the kernel                                 :Technical:
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssRef_v1.rb :noweb tangle
-          require '/tmp/KSplitOss.rb'
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssRef_v1.rb :noweb tangle
+          require_relative './KSplitOss.rb'
 
           <<ref-mocks>>
           <<generate-ref-declaration>>
@@ -2404,8 +2464,8 @@
      The FORTRAN code is then simply printed in the body of the main
      procedure using =get_output.print=.
 
-       #+BEGIN_SRC ruby :tangle /tmp/KSplitOssRef_v2.rb :noweb tangle
-          require '/tmp/KSplitOss.rb'
+       #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssRef_v2.rb :noweb tangle
+          require_relative './KSplitOss.rb'
  
           <<ref-mocks>>
           <<generate-ref-declaration>>
@@ -2525,10 +2585,10 @@
                @ivect,@igaus,@idime,@jdofv,@itime,@fact,@idof,@jdof 
         #+END_SRC
 *** Initialization
-    Writing the initialization of the arrays for FORTRAN is straight
-    forward but in C we need to use C code to the set the arrays
-    efficiently. These instruction are stored as =strings= and included
-    into the kernel with =get_output.print=.
+    Writing the initialization of the arrays for FORTRAN with BOAST is
+    straight forward but in C we need to use C code to the set the
+    arrays efficiently. These instruction are stored as =strings= and
+    included into the kernel with =get_output.print=.
     <<boast-initialization>>
         #+NAME: boast-initialization
         #+BEGIN_SRC ruby
@@ -2568,25 +2628,27 @@
 *** Subroutines
     Like in the reference implementation we split the kernel according
     to the different loop nests. This gave us the possibility to
-    either create subroutine that can be inlined or simply paste the
-    code of the subroutine into the kernel.
-    Subroutines are wrapped into classes for more convenience.
-    For each subroutine, the parameters (with their direction =:in=,
-    =:out=, =:inout=) and variables used have to be defined.
+    either wrap the nests into subroutines. We can either inline them
+    manually, rely on the compiler to do it or just use a simple 
+    function call. Subroutines are wrapped into classes for more
+    convenience. Like it is the case for the kernel, for each
+    subroutine, the parameters (with their direction =:in=, =:out=,
+    =:inout=) and variables used have to be defined. 
 
 **** Class wrapper                                            :Technical:
-     The goal of the class =Subroutine= is to instanciate loop nests
-     as subroutine or not. The properties of the subroutines such as
-     the vector length are register but also the parameters and the
-     variables used by the subroutine are created dynamically.
-     The usage of a subroutine can either be =:included=, =:call=,
-     =:inline=. And depending this the function =construct= will either
-     only return the code of the subroutine to paste it in the kernel
-     or generate a =Procedure= that can be inlined or not.
+     The goal of the class =Subroutine= is to wrap the different loop
+     nests into subroutines which can either be inlined manually, by
+     the compiler or used as simple subroutine. The properties of a
+     subroutine (such as the vector length) are registered but also the
+     parameters and the variables used by the subroutine which are created
+     dynamically. The usage of a subroutine can either be =:included=,
+     =:call=, =:inline=. Depending on the usage, the function =construct= will
+     either only return the code of the subroutine to paste it in the
+     kernel or generate a =Procedure= that can be inlined or not. 
      The function =call= is here only just avoid to have to specify the
      arguments when calling the subroutine effectively.
-         #+BEGIN_SRC ruby :tangle /tmp/subroutine.rb
-           require '/tmp/arguments.rb'
+         #+BEGIN_SRC ruby :tangle ../src/boast/Split/subroutine.rb
+           require_relative './arguments.rb'
            class Subroutine
              include Arguments
              attr_accessor :code
@@ -2669,31 +2731,30 @@
 ***** Class                                                       :Technical:
       <<boast-nest1-class>>
       The nest 1 is encapsulated into the class =Nest1=. First,
-      parameters and local variables are defined. The code block
-      contains the BOAST description of the nest 1
-      [[boast-nest1-body][<<boast-nest1-body>>]] and is used to generate . If the nest 
-      is intended to be pasted directly into the main kernel body
-      there is no need to declare the local variables otherwise they
-      will conflict with the kernel's ones. 
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
-          require '/tmp/subroutine.rb'
-          require '/tmp/KSplitOss'
+      parameters and local variables are defined. Then the =block= that
+      contains the nest1 is built by declaring the local variables if
+      the inline is done manually (otherwise they will conflict with
+      the kernel ones) and using the previous descriptions of the
+      nest1 [[boast-nest1-body][<<boast-nest1-body>>]].  
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
+          require_relative './subroutine.rb'
+          require_relative './KSplitOss.rb'
 
           class Nest1 < Subroutine
             def initialize(options,functions = nil)
               super("nest1",options,functions)
               # ins
-              @ndime = Arguments.copy($ndime,:in) 
-              @mnode = Arguments.copy($mnode,:in)
-              @pnode = Arguments.copy($pnode,:in)
-              @pgaus = Arguments.copy($pgaus,:in)
-              @gpden = Arguments.copy($gpden,:in)
-              @gpcar = Arguments.copy($gpcar,:in)
-              @gpadv = Arguments.copy($gpadv,:in)
+              @ndime = Parameters.copy($ndime,:in) 
+              @mnode = Parameters.copy($mnode,:in)
+              @pnode = Parameters.copy($pnode,:in)
+              @pgaus = Parameters.copy($pgaus,:in)
+              @gpden = Parameters.copy($gpden,:in)
+              @gpcar = Parameters.copy($gpcar,:in)
+              @gpadv = Parameters.copy($gpadv,:in)
 
               # inouts
-              @wgrgr = Arguments.copy($wgrgr,:inout)
-              @agrau = Arguments.copy($agrau,:inout)
+              @wgrgr = Parameters.copy($wgrgr,:inout)
+              @agrau = Parameters.copy($agrau,:inout)
 
               @args.push @ndime,@mnode,@pnode,@pgaus,@gpden,@gpcar,@gpadv,@wgrgr,@agrau
             end
@@ -2714,11 +2775,12 @@
             end
           end
         #+END_SRC
-**** TODO Second loop
+**** Second loop
 ***** Body
       Same principle as before, the code is unrolled according to
-      =ndime=.
-      The expression computing =elauu= is built by =block_elauu= 
+      =ndime= or not unrolled at all, then the different version of the
+      nest loop are stacked into array, and wrap into an if
+      statement. 
       #+NAME: boast-nest2-body
       #+BEGIN_SRC ruby
         for1 = []
@@ -2734,15 +2796,11 @@
                 pr idof[1] === (inode-1)*@ndime+idime
                 pr fact[2] === fact[1] * @gpcar[idime,inode,igaus]      
                 pr For(jnode,1,@pnode){
-                  for2 = For(jdime,1,dim){
+                  pr For(jdime,1,dim){
                     pr jdof[jdime]              === (jnode-1)*@ndime+jdime
                     pr @elauu[idof[1],jdof[jdime]] === @elauu[idof[1],jdof[jdime]] + fact[2] * @gpcar[jdime,jnode,igaus]                   
-                  }
-                  if @unroll then
-                    pr for2.unroll
-                  else
-                    pr for2
-                  end
+                  }.unroll(@unroll)
+
                   pr jdof[1]              === (jnode-1)*@ndime+idime
                   pr fact[5]              === @gpsha[inode,igaus] * @gpvol[igaus]
                   pr fact[6]              === fact[5] * ( @agrau[jnode,igaus] + fact[9] * @gpsha[jnode,igaus] ) + fact[7] * @wgrgr[inode,jnode,igaus] + fact[8] *   @agrau[jnode,igaus] * @agrau[inode,igaus]
@@ -2770,44 +2828,44 @@
       #+END_SRC
 ***** Class                                                       :Technical:
       Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class Nest2 < Subroutine
             def initialize(options, functions = nil)
               super("nest2",options,functions)
 
               # ins
-              @ndime = Arguments.copy($ndime,:in)
-              @mnode = Arguments.copy($mnode,:in)
-              @pnode = Arguments.copy($pnode,:in)
-              @pgaus = Arguments.copy($pgaus,:in)
-              @gpden = Arguments.copy($gpden,:in)
-              @gpcar = Arguments.copy($gpcar,:in)
-              @gpsp2 = Arguments.copy($gpsp2,:in)
-              @gpvol = Arguments.copy($gpvol,:in)
-              @gpvis = Arguments.copy($gpvis,:in)
-              @dtinv_loc = Arguments.copy($dtinv_loc,:in)
-              @gppor = Arguments.copy($gppor,:in)
-              @gpsha = Arguments.copy($gpsha,:in)
-              @gpsp1_v = Arguments.copy($gpsp1_v,:in)
-              @wgrgr = Arguments.copy($wgrgr,:in)
-              @agrau = Arguments.copy($agrau,:in)
+              @ndime = Parameters.copy($ndime,:in)
+              @mnode = Parameters.copy($mnode,:in)
+              @pnode = Parameters.copy($pnode,:in)
+              @pgaus = Parameters.copy($pgaus,:in)
+              @gpden = Parameters.copy($gpden,:in)
+              @gpcar = Parameters.copy($gpcar,:in)
+              @gpsp2 = Parameters.copy($gpsp2,:in)
+              @gpvol = Parameters.copy($gpvol,:in)
+              @gpvis = Parameters.copy($gpvis,:in)
+              @dtinv_loc = Parameters.copy($dtinv_loc,:in)
+              @gppor = Parameters.copy($gppor,:in)
+              @gpsha = Parameters.copy($gpsha,:in)
+              @gpsp1_v = Parameters.copy($gpsp1_v,:in)
+              @wgrgr = Parameters.copy($wgrgr,:in)
+              @agrau = Parameters.copy($agrau,:in)
 
               #inouts
-              @elauu = Arguments.copy($elauu,:inout)
+              @elauu = Parameters.copy($elauu,:inout)
 
               @args.push @ndime,@mnode,@pnode,@pgaus,@gpden,@gpcar,@gpsp2,@gpvol,@gpvis,@dtinv_loc,
                           @gppor,@gpsha,@gpsp1_v,@wgrgr,@agrau,@elauu
             end
             def generate
               # locals
-              fact = Arguments.copy($fact)
-              igaus = Arguments.copy($igaus)
-              inode = Arguments.copy($inode)
-              jnode = Arguments.copy($jnode)
-              idof = Arguments.copy($idof)
-              jdof = Arguments.copy($jdof)
-              idime = Arguments.copy($idime)
-              jdime = Arguments.copy($jdime)
+              fact = Parameters.copy($fact)
+              igaus = Parameters.copy($igaus)
+              inode = Parameters.copy($inode)
+              jnode = Parameters.copy($jnode)
+              idof = Parameters.copy($idof)
+              jdof = Parameters.copy($jdof)
+              idime = Parameters.copy($idime)
+              jdime = Parameters.copy($jdime)
 
               <<boast-nest2-body>>
 
@@ -2817,9 +2875,9 @@
         #+END_SRC
 **** Third nest
 ***** Body
-      In this nest every expressions, group of expression have been
-      store into variables, same for the loops as we envision the
-      possibility to reorder the loops as we think it would be
+      In this nest every expressions and group of expression have been
+      stored into variables, same for the loops as we envision the
+      possibility to reorder the loops as we think it could be
       beneficial. This way loops and expressions can be reused and
       eases the reordering. However this feature is not implemented
       yet and the order follows the reference implementation one. 
@@ -2848,7 +2906,7 @@
       
       Same principle is in [[boast-nest1-body][<<boast-nest1-body>>]] the code can be
       unrolled for values =ndime= 2 and 3 or not. We previously defined
-      empty, their content can be simply filled by opening it with =opn=
+      empty loops, their content can be simply filled by opening it with =opn=,
       print expression as usual end closing it with =close=.
       #+NAME: boast-nest3-body-loops
       #+BEGIN_SRC ruby
@@ -2858,27 +2916,19 @@
           pr If(@fvins_nsi > 0.9){
             for1 = []
             @dimensions.each{|dim|
-              for1[for1.length] = For(igaus,1,@pgaus){ 
+              for1.push For(igaus,1,@pgaus){ 
 
                 opn for_inode
                   opn for_idime
                     pr exp_idofv
                     opn for_jnode
                       pr exp_fact1
-                      if@unroll then
-                        pr for_jdime.call(dim).unroll, &block_elauu_1
-                      else
-                        pr for_jdime.call(dim), &block_elauu_1
-                      end
+                        pr for_jdime.call(dim).unroll(@unroll), &block_elauu_1
                     close for_jnode
                     pr If(@fvins_nsi == 2.0){
                       pr exp_fact1_2
                       opn for_jnode
-                        if @unroll then
-                          pr for_jdime.call(dim).unroll, &block_elauu_2
-                        else
-                          pr for_jdime.call(dim), &block_elauu_2
-                        end
+                        pr for_jdime.call(dim).unroll(@unroll), &block_elauu_2
                       close for_jnode
                     }
                   close for_idime
@@ -2900,23 +2950,23 @@
       #+END_SRC
 ***** Class                                                       :Technical:
       Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
             class Nest3 < Subroutine
               def initialize(options, functions = nil)
                 super("nest3",options,functions)
                 
                 # ins
-                @pgaus = Arguments.copy($pgaus,:in)
-                @pnode = Arguments.copy($pnode,:in)
-                @mnode = Arguments.copy($mnode,:in)
-                @ndime = Arguments.copy($ndime,:in)
-                @gpvis = Arguments.copy($gpvis,:in)
-                @gpvol = Arguments.copy($gpvol,:in)
-                @gpcar = Arguments.copy($gpcar,:in)
-                @fvins_nsi = Arguments.copy($fvins_nsi,:in)
+                @pgaus = Parameters.copy($pgaus,:in)
+                @pnode = Parameters.copy($pnode,:in)
+                @mnode = Parameters.copy($mnode,:in)
+                @ndime = Parameters.copy($ndime,:in)
+                @gpvis = Parameters.copy($gpvis,:in)
+                @gpvol = Parameters.copy($gpvol,:in)
+                @gpcar = Parameters.copy($gpcar,:in)
+                @fvins_nsi = Parameters.copy($fvins_nsi,:in)
 
                 # inouts
-                @elauu = Arguments.copy($elauu,:inout)
+                @elauu = Parameters.copy($elauu,:inout)
 
                 @args.push @pgaus,@pnode,@mnode,@ndime,@gpvis,@gpvol,@gpcar,@fvins_nsi,@elauu
               end
@@ -2941,7 +2991,7 @@
         #+END_SRC
 **** Fourth nest
 ***** Body
-      Some expressions have been store into variables as they are used
+      Some expressions have been stored into variables as they are used
       several time in this nest.
       #+NAME: boast-nest4-body-expressions
       #+BEGIN_SRC ruby
@@ -2959,11 +3009,11 @@
         for_elauu1 = []           
         for_elrbu2 = []
         @dimensions.each{|dim|
-          for_elauu1[for_elauu1.length] = For(idime,1,dim){
+          for_elauu1.push For(idime,1,dim){
             pr idof[idime] === (inode-1)*dim+idime
             pr @elauu[idof[idime],idof[idime]] === @elauu[idof[idime],idof[idime]] + fact[2]
           }
-          for_elrbu2[for_elrbu2.length] = For(idime,1,dim){
+          for_elrbu2.push For(idime,1,dim){
             pr exp_elrbu
           }
         }
@@ -2996,14 +3046,10 @@ EOF
               get_output.print code
             end
             pr For(inode,1,@pnode){
-              for1 = For(idime,1,3){
+              pr For(idime,1,3){
                 pr @gpveo[idime] === @gpveo[idime] + @elvel[idime,inode,2] * @gpsha[inode,igaus] 
-              }
-              if @unroll then
-                pr for1.unroll
-              else
-                pr for1
-              end
+              }.unroll(@unroll)
+
             }
             pr exp_fact0
             pr For(inode,1,@pnode){
@@ -3016,11 +3062,7 @@ EOF
                 pr for_elrbu1
               end
               pr For(jnode,1,@pnode){
-                if @unroll then
-                  pr for_elauu2.unroll
-                else
-                  pr for_elauu2
-                end
+                pr for_elauu2.unroll(@unroll)
               }
             }
           }
@@ -3039,13 +3081,8 @@ EOF
               pr exp_fact0
               pr For(inode,1,@pnode){
                 pr exp_fact1
-                if @unroll then
-                  pr for_elauu1[i].unroll
-                  pr for_elrbu2[i].unroll
-                else
-                  pr for_elauu1[i]
-                  pr for_elrbu2[i]
-                end
+                pr for_elauu1[i].unroll(@unroll)
+                pr for_elrbu2[i].unroll(@unroll)
               }
             }
           }
@@ -3069,26 +3106,26 @@ EOF
       #+END_SRC
 ***** Class                                                       :Technical:
       Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class Nest4 < Subroutine
             def initialize(options, functions = nil)
               super("nest4",options,functions)
 
               # ins
-              @ndime = Arguments.copy($ndime,:in)
-              @pgaus = Arguments.copy($pgaus,:in)
-              @pnode = Arguments.copy($pnode,:in)
-              @gpvol = Arguments.copy($gpvol,:in)
-              @gpden = Arguments.copy($gpden,:in)
-              @dtinv_mod = Arguments.copy($dtinv_mod,:in)
-              @gpsha = Arguments.copy($gpsha,:in)
-              @elvel = Arguments.copy($elvel,:in)
-              @kfl_lumped = Arguments.copy($kfl_lumped,:in)
+              @ndime = Parameters.copy($ndime,:in)
+              @pgaus = Parameters.copy($pgaus,:in)
+              @pnode = Parameters.copy($pnode,:in)
+              @gpvol = Parameters.copy($gpvol,:in)
+              @gpden = Parameters.copy($gpden,:in)
+              @dtinv_mod = Parameters.copy($dtinv_mod,:in)
+              @gpsha = Parameters.copy($gpsha,:in)
+              @elvel = Parameters.copy($elvel,:in)
+              @kfl_lumped = Parameters.copy($kfl_lumped,:in)
 
               # inouts
-              @gpveo = Arguments.copy($gpveo,:inout)
-              @elrbu = Arguments.copy($elrbu,:inout)
-              @elauu = Arguments.copy($elauu,:inout)
+              @gpveo = Parameters.copy($gpveo,:inout)
+              @elrbu = Parameters.copy($elrbu,:inout)
+              @elauu = Parameters.copy($elauu,:inout)
 
               @args.push @ndime,@pgaus,@pnode,@gpvol,@gpden,@dtinv_mod,@gpsha,@elvel,@kfl_lumped,@gpveo,@elrbu,@elauu
             end
@@ -3116,41 +3153,28 @@ EOF
 **** Fifth nest
 ***** Body
       Same principle as in [[boast-nest4-body-unroll-kfl-lumped][<<boast-nest4-body-unroll-kfl-lumped>>]], we unroll
-      according the values that can take =ndime= or not. And place the
-      code in =if= statement.
+      according to the values that can take =ndime= or not. And we place the
+      block in =if= statement.
       #+NAME: boast-nest5-body
       #+BEGIN_SRC ruby
         for1 = []
         @dimensions.each{|dim|
-          for1[for1.length] = For(igaus,1,@pgaus){
+          for1.push For(igaus,1,@pgaus){
             pr For(inode,1,@pnode){
-              for2 = For(idime,1,dim){
+              pr For(idime,1,dim){
                 pr idof[idime] === (inode-1)*dim + idime
-              }
-              if @unroll then 
-                pr for2.unroll 
-              else
-                pr for2
-              end
+              }.unroll(@unroll)
+
               pr For(jnode,1,@pnode){
                 pr fact[1] === @gpvol[igaus] * @gpsha[jnode,igaus]
-                for2 = For(jdime,1,dim){
+                pr For(jdime,1,dim){
                   pr fact[jdime+1] === fact[1] * @gpcar[jdime,inode,igaus]
                   pr @elapu[jnode,idof[jdime]] === @elapu[jnode,idof[jdime]] + fact[jdime+1]
-                }
-                if @unroll then
-                  pr for2.unroll
-                else
-                  pr for2
-                end
-                for2 = For(jdime,1,dim){
+                }.unroll(@unroll)
+
+                pr For(jdime,1,dim){
                   pr @elaup[idof[jdime],jnode] === @elaup[idof[jdime],jnode] - fact[jdime+1]
-                }
-                if @unroll then
-                  pr for2.unroll
-                else
-                  pr for2
-                end
+                }.unroll(@unroll)
               }
             }
           }
@@ -3171,23 +3195,23 @@ EOF
       #+END_SRC
 ***** Class                                                       :Technical:
       Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class Nest5 < Subroutine
             def initialize(options, functions = nil)
               super("nest5",options,functions)
               
               # ins
-              @ndime = Arguments.copy($ndime,:in)
-              @mnode = Arguments.copy($mnode,:in)
-              @pgaus = Arguments.copy($pgaus,:in)
-              @pnode = Arguments.copy($pnode,:in)
-              @gpvol = Arguments.copy($gpvol,:in)
-              @gpsha = Arguments.copy($gpsha,:in)
-              @gpcar = Arguments.copy($gpcar,:in)
+              @ndime = Parameters.copy($ndime,:in)
+              @mnode = Parameters.copy($mnode,:in)
+              @pgaus = Parameters.copy($pgaus,:in)
+              @pnode = Parameters.copy($pnode,:in)
+              @gpvol = Parameters.copy($gpvol,:in)
+              @gpsha = Parameters.copy($gpsha,:in)
+              @gpcar = Parameters.copy($gpcar,:in)
 
               # inouts
-              @elapu = Arguments.copy($elapu,:inout)
-              @elaup = Arguments.copy($elaup,:inout)
+              @elapu = Parameters.copy($elapu,:inout)
+              @elaup = Parameters.copy($elaup,:inout)
 
               @args.push @ndime,@mnode,@pgaus,@pnode,@gpvol,@gpsha,@gpcar,@elapu,@elaup
             end
@@ -3232,21 +3256,21 @@ EOF
       #+END_SRC
 ***** Class                                                       :Technical:
       Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class Nest6 < Subroutine
             def initialize(options, functions = nil)
               super("nest6",options,functions)
               
               # ins
-              @kfl_stabi_nsi = Arguments.copy($kfl_stabi_nsi)
-              @pgaus = Arguments.copy($pgaus)
-              @pnode = Arguments.copy($pnode)
-              @gpsp1_p = Arguments.copy($gpsp1_p)
-              @wgrgr = Arguments.copy($wgrgr)
-              @gpvol = Arguments.copy($gpvol)
+              @kfl_stabi_nsi = Parameters.copy($kfl_stabi_nsi)
+              @pgaus = Parameters.copy($pgaus)
+              @pnode = Parameters.copy($pnode)
+              @gpsp1_p = Parameters.copy($gpsp1_p)
+              @wgrgr = Parameters.copy($wgrgr)
+              @gpvol = Parameters.copy($gpvol)
 
               # inouts
-              @elapp = Arguments.copy($elapp)
+              @elapp = Parameters.copy($elapp)
 
               @args.push @kfl_stabi_nsi,@pgaus,@pnode,@gpsp1_p,@wgrgr,@gpvol,@elapp
             end
@@ -3281,22 +3305,22 @@ EOF
       #+END_SRC
 ***** Class                                                       :Technical:
       Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class Nest7 < Subroutine
             def initialize(options, functions = nil)
               super("nest7",options,functions)
 
               # ins
-              @pnode = Arguments.copy($pnode)
-              @pgaus = Arguments.copy($pgaus)
-              @penal_nsi = Arguments.copy($penal_nsi)
-              @gpvol = Arguments.copy($gpvol)
-              @gpsha = Arguments.copy($gpsha)
-              @elpre = Arguments.copy($elpre)
+              @pnode = Parameters.copy($pnode)
+              @pgaus = Parameters.copy($pgaus)
+              @penal_nsi = Parameters.copy($penal_nsi)
+              @gpvol = Parameters.copy($gpvol)
+              @gpsha = Parameters.copy($gpsha)
+              @elpre = Parameters.copy($elpre)
 
               # inouts
-              @elapp = Arguments.copy($elapp)
-              @elrbp = Arguments.copy($elrbp)
+              @elapp = Parameters.copy($elapp)
+              @elrbp = Parameters.copy($elrbp)
 
               @args.push @pnode,@pgaus,@penal_nsi,@gpvol,@gpsha,@elpre,@elapp,@elrbp
             end  
@@ -3323,7 +3347,7 @@ EOF
       functions and BOAST provides support for them (=Tanh= and =Min=) by
       calling the corresponding instruction whether working on scalar
       or vector variables. However these Intrinsics only work with ICC
-      and we wrote scalar equivalent, they be found later in this
+      and we wrote scalar equivalent, they can be found later in this
       tutorial. For more convenience the call to either our scalar
       versions or the BOAST versions have been encapsulated into the
       lambdas =tanh= and =min=.
@@ -3399,8 +3423,8 @@ EOF
       #+END_SRC
 
       For square root no need to use scalar function when working on
-      vectors, the corresponding intrinsics are not only supported by
-      ICC: 
+      vectors, unlike with =tanh= and =min= the corresponding intrinsics
+      are not ICC exclusive: 
       #+NAME: boast-nest8-body-sqrt
       #+BEGIN_SRC ruby
                 pr c3[1]   === Sqrt( c2[1] ) + Sqrt( c3[1] )  
@@ -3421,9 +3445,9 @@ EOF
                 end
       #+END_SRC
 
-      For the call to min we need to use Set, for the 1.0 value, to
-      convert it as a vector if work on vectors. For tanh there is
-      need as everything is done implicitly:
+      For the call to =min= we need to use =Set=, for the 1.0 value, to
+      convert it as a vector if working on vectors. For tanh there is
+      no need because done implicitly by =Tanh=:
       #+NAME: boast-nest8-body-c-calls
       #+BEGIN_SRC ruby
                 pr If(@kfl_limit_nsi == 1 => lambda{
@@ -3468,23 +3492,23 @@ EOF
       #+END_SRC
 ***** Class                                                       :Technical:
       Same principle as in [[boast-nest1-class][<<boast-nest1-class>>]]
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class Nest8 < Subroutine
             def initialize(options, functions = nil)
               super("nest8",options,functions)
               
               # ins
-              @pgaus = Arguments.copy($pgaus)
-              @ndime = Arguments.copy($ndime)
-              @pnode = Arguments.copy($pnode)
-              @elvel = Arguments.copy($elvel)
-              @agrau = Arguments.copy($agrau)
-              @gpsp1 = Arguments.copy($gpsp1)
-              @kfl_limit_nsi = Arguments.copy($kfl_limit_nsi)
-              @kfl_stabi_nsi = Arguments.copy($kfl_stabi_nsi)
+              @pgaus = Parameters.copy($pgaus)
+              @ndime = Parameters.copy($ndime)
+              @pnode = Parameters.copy($pnode)
+              @elvel = Parameters.copy($elvel)
+              @agrau = Parameters.copy($agrau)
+              @gpsp1 = Parameters.copy($gpsp1)
+              @kfl_limit_nsi = Parameters.copy($kfl_limit_nsi)
+              @kfl_stabi_nsi = Parameters.copy($kfl_stabi_nsi)
 
               # inouts
-              @gpvep = Arguments.copy($gpvep)
+              @gpvep = Parameters.copy($gpvep)
 
               @args.push @pgaus,@ndime,@pnode,@elvel,@agrau,@gpsp1,@kfl_limit_nsi,@kfl_stabi_nsi,@gpvep
             end
@@ -3522,29 +3546,19 @@ EOF
               
               @dimensions.each{|dim|
 
-                for_igaus[0][for_igaus[0].length] = For(igaus,1,@pgaus){
-                  for1 = For(idime,1,dim){
+                for_igaus[0].push For(igaus,1,@pgaus){
+                  pr For(idime,1,dim){
                     pr @gpgrp[idime,igaus] === @gpgrp[idime,igaus] + @gpsp1_p[igaus] * @gprhs[idime,igaus]
-                  }
-                  if @unroll then
-                    pr for1.unroll
-                  else
-                    pr for1
-                  end
+                  }.unroll(@unroll)
                 }
                 
-                for_igaus[1][for_igaus[1].length] = For(igaus,1,@pgaus){
+                for_igaus[1].push For(igaus,1,@pgaus){
                   pr fact[2]     === @gpden[igaus] * @dtsgs[1] * @gpsp1_v[igaus]
                   pr fact1_p[1]  === @gpden[igaus] * @dtsgs[1] * @gpsp1_p[igaus]
-                  for1 = For(idime,1,dim){
+                  pr For(idime,1,dim){
                     pr @gpvep[idime,igaus] === @gpvep[idime,igaus] + fact[2]    * @gpsgs[idime,igaus,2]
                     pr @gpgrp[idime,igaus] === @gpgrp[idime,igaus] + fact1_p[1] * @gpsgs[idime,igaus,2]
-                  }
-                  if @unroll then
-                    pr for1.unroll
-                  else
-                    pr for1
-                  end
+                  }.unroll(@unroll)
                 }
               }
 
@@ -3584,26 +3598,26 @@ EOF
       
       #+END_SRC
 ***** Class                                                       :Technical:
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class Nest9 < Subroutine
             def initialize(options, functions = nil)
               super("nest9",options,functions)
               
               # ins
-              @ndime = Arguments.copy($ndime)
-              @pgaus = Arguments.copy($pgaus)
-              @gpsp1_p = Arguments.copy($gpsp1_p)
-              @gprhs = Arguments.copy($gprhs)
-              @gpden = Arguments.copy($gpden)
-              @dtsgs = Arguments.copy($dtsgs)
-              @gpsp1_v = Arguments.copy($gpsp1_v)
-              @gpsgs = Arguments.copy($gpsgs)
-              @kfl_sgsti_nsi = Arguments.copy($kfl_sgsti_nsi)
-              @kfl_stabi_nsi = Arguments.copy($kfl_stabi_nsi)
+              @ndime = Parameters.copy($ndime)
+              @pgaus = Parameters.copy($pgaus)
+              @gpsp1_p = Parameters.copy($gpsp1_p)
+              @gprhs = Parameters.copy($gprhs)
+              @gpden = Parameters.copy($gpden)
+              @dtsgs = Parameters.copy($dtsgs)
+              @gpsp1_v = Parameters.copy($gpsp1_v)
+              @gpsgs = Parameters.copy($gpsgs)
+              @kfl_sgsti_nsi = Parameters.copy($kfl_sgsti_nsi)
+              @kfl_stabi_nsi = Parameters.copy($kfl_stabi_nsi)
 
               # inouts
-              @gpgrp = Arguments.copy($gpgrp)
-              @gpvep = Arguments.copy($gpvep)
+              @gpgrp = Parameters.copy($gpgrp)
+              @gpvep = Parameters.copy($gpvep)
 
               @args.push @ndime,@pgaus,@gpsp1_p,@gprhs,@gpden,@dtsgs,@gpsp1_v,@gpsgs,@kfl_sgsti_nsi,@kfl_stabi_nsi,@gpgrp,@gpvep
             end
@@ -3621,32 +3635,32 @@ EOF
           end
         #+END_SRC        
 **** Tenth nest
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb
           class Nest10 < Subroutine
             def initialize(options, functions = nil)
               super("nest10",options,functions)
               
               # ins
-              @mnode = Arguments.copy($mnode)
-              @ndime = Arguments.copy($ndime)
-              @pgaus = Arguments.copy($pgaus)
-              @gpden = Arguments.copy($gpden)
-              @dtinv_mod = Arguments.copy($dtinv_mod)
-              @nbdfp_nsi = Arguments.copy($nbdfp_nsi)
-              @gpvel = Arguments.copy($gpvel)
-              @pnode = Arguments.copy($pnode)
-              @gpvol = Arguments.copy($gpvol)
-              @gpsha = Arguments.copy($gpsha)
-              @agrau = Arguments.copy($agrau)
-              @gprhc = Arguments.copy($gprhc)
-              @gpcar = Arguments.copy($gpcar)
-              @gpvep = Arguments.copy($gpvep)
-              @gpgrp = Arguments.copy($gpgrp)
+              @mnode = Parameters.copy($mnode)
+              @ndime = Parameters.copy($ndime)
+              @pgaus = Parameters.copy($pgaus)
+              @gpden = Parameters.copy($gpden)
+              @dtinv_mod = Parameters.copy($dtinv_mod)
+              @nbdfp_nsi = Parameters.copy($nbdfp_nsi)
+              @gpvel = Parameters.copy($gpvel)
+              @pnode = Parameters.copy($pnode)
+              @gpvol = Parameters.copy($gpvol)
+              @gpsha = Parameters.copy($gpsha)
+              @agrau = Parameters.copy($agrau)
+              @gprhc = Parameters.copy($gprhc)
+              @gpcar = Parameters.copy($gpcar)
+              @gpvep = Parameters.copy($gpvep)
+              @gpgrp = Parameters.copy($gpgrp)
 
               # inouts
-              @gprhs = Arguments.copy($gprhs)
-              @elrbu = Arguments.copy($elrbu)
-              @elrbp = Arguments.copy($elrbp)
+              @gprhs = Parameters.copy($gprhs)
+              @elrbu = Parameters.copy($elrbu)
+              @elrbp = Parameters.copy($elrbp)
 
               @args.push @mnode,@ndime,@pgaus,@gpden,@dtinv_mod,@nbdfp_nsi,@gpvel,@pnode,@gpvol,@gpsha,@agrau,@gprhc,@gpcar,@gpvep,@gpgrp,@gprhs,@elrbu,@elrbp
             end
@@ -3661,38 +3675,23 @@ EOF
 
               for_igaus = []
               @dimensions.each{|dim|
-                for_igaus[for_igaus.length] = For(igaus,1,@pgaus){
+                for_igaus.push For(igaus,1,@pgaus){
                   pr fact[5] === @gpden[igaus] * @dtinv_mod[1]
                   pr For(itime,2,@nbdfp_nsi){
-                    for_idime = For(idime,1,dim){
+                    pr For(idime,1,dim){
                       pr @gprhs[idime,igaus] === @gprhs[idime,igaus] - @functions[:pabdf_nsi].call(itime) * fact[5] * @gpvel[idime,igaus,itime]
-                    }
-                    if @unroll then
-                      pr for_idime.unroll
-                    else
-                      pr for_idime
-                    end
+                    }.unroll(@unroll)
                   }
                   pr For(inode,1,@pnode){
                     pr fact[2] === @gpvol[igaus] * @gpsha[inode,igaus]  # ( f + rho*u^n/dt , v )
                     pr fact[4] === @gpvol[igaus] * @agrau[inode,igaus]  # ( rho * a.grad(v) , P1' ) 
-                    for_idime = For(idime,1,dim){
+                    pr For(idime,1,dim){
                       pr @elrbu[idime,inode] === @elrbu[idime,inode] + fact[2] * @gprhs[idime,igaus] + fact[4] * @gpvep[idime,igaus]
-                    }
-                    if @unroll then
-                      pr for_idime.unroll
-                    else
-                      pr for_idime
-                    end
+                    }.unroll(@unroll)
                     pr @elrbp[inode] === @elrbp[inode] + @gpvol[igaus] * @gpsha[inode,igaus] * @gprhc[igaus]  # ( rhs, q )
-                    for_idime = For(idime,1,dim){
+                    pr For(idime,1,dim){
                       pr @elrbp[inode] === @elrbp[inode] + @gpvol[igaus] * @gpcar[idime,inode,igaus] * @gpgrp[idime,igaus] # ( P2' , grad(q) ) 
-                    }
-                    if @unroll then
-                      pr for_idime.unroll
-                    else
-                      pr for_idime
-                    end
+                    }.unroll(@unroll)
                   }
                 }
               }
@@ -3711,35 +3710,35 @@ EOF
           end
         #+END_SRC        
 **** Eleventh nest
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb
           class Nest11 < Subroutine
             def initialize(options, functions = nil)
               super("nest11",options,functions)
               
               # ins
-              @mnode = Arguments.copy($mnode)
-              @pgaus = Arguments.copy($pgaus)
-              @pnode = Arguments.copy($pnode)
-              @ndime = Arguments.copy($ndime)
-              @gpcar = Arguments.copy($gpcar)
-              @gpvol = Arguments.copy($gpvol)
-              @gpsha = Arguments.copy($gpsha)
-              @gpcar_bub = Arguments.copy($gpcar_bub)
-              @pbubl = Arguments.copy($pbubl)
-              @kfl_stabi_nsi = Arguments.copy($kfl_stabi_nsi)
-              @kfl_press_nsi = Arguments.copy($kfl_press_nsi)
-              @penal_nsi = Arguments.copy($penal_nsi)
-              @elbub = Arguments.copy($elbub)
-              @gprhc = Arguments.copy($gprhc)
-              @gpsha_bub = Arguments.copy($gpsha_bub)
+              @mnode = Parameters.copy($mnode)
+              @pgaus = Parameters.copy($pgaus)
+              @pnode = Parameters.copy($pnode)
+              @ndime = Parameters.copy($ndime)
+              @gpcar = Parameters.copy($gpcar)
+              @gpvol = Parameters.copy($gpvol)
+              @gpsha = Parameters.copy($gpsha)
+              @gpcar_bub = Parameters.copy($gpcar_bub)
+              @pbubl = Parameters.copy($pbubl)
+              @kfl_stabi_nsi = Parameters.copy($kfl_stabi_nsi)
+              @kfl_press_nsi = Parameters.copy($kfl_press_nsi)
+              @penal_nsi = Parameters.copy($penal_nsi)
+              @elbub = Parameters.copy($elbub)
+              @gprhc = Parameters.copy($gprhc)
+              @gpsha_bub = Parameters.copy($gpsha_bub)
 
               # inouts
-              @elauq = Arguments.copy($elauq)
-              @elaqu = Arguments.copy($elaqu)
-              @elapq = Arguments.copy($elapq)
-              @elaqp = Arguments.copy($elaqp)
-              @elaqq = Arguments.copy($elaqq)
-              @elrbq = Arguments.copy($elrbq)
+              @elauq = Parameters.copy($elauq)
+              @elaqu = Parameters.copy($elaqu)
+              @elapq = Parameters.copy($elapq)
+              @elaqp = Parameters.copy($elaqp)
+              @elaqq = Parameters.copy($elaqq)
+              @elrbq = Parameters.copy($elrbq)
 
               @args.push @mnode,@pgaus,@pnode,@ndime,@gpcar,@gpvol,@gpsha,@gpcar_bub,@pbubl,@kfl_stabi_nsi,@kfl_press_nsi,@penal_nsi,@elbub,@gprhc,@gpsha_bub,@elauq,@elaqu,@elapq,@elaqp,@elaqq,@elrbq
             end
@@ -3763,16 +3762,11 @@ EOF
                 return For(igaus,1,@pgaus){
                   pr fact[2] === @gpvol[igaus] * @gpsha_bub[igaus]
                   pr For(inode,1,@pnode){
-                    for_idime = For(idime,1,dim){
+                    pr For(idime,1,dim){
                       pr idof[dim] === (inode-1)*dim + idime
                       pr eval exp
                       pr @elaqu[1,idof[dim]] === @elaqu[1,idof[dim]] + fact[2] * @gpcar[idime,inode,igaus]
-                    }
-                    if @unroll then
-                      pr for_idime.unroll
-                    else
-                      pr for_idime
-                    end
+                    }.unroll(@unroll)
                   }
                 }
               }
@@ -3964,8 +3958,9 @@ EOF
     #+END_SRC
 *** Frame to generate the kernel                                  :Technical:
     However the subroutines have been previously generated the code has
-    not been printed yet it is done using the method =call= of the subroutines.
-        #+BEGIN_SRC ruby :tangle /tmp/KSplitOssBoast.rb :noweb tangle
+    not been printed yet into the kernel, this is done using the
+    method =call= of the subroutines. 
+        #+BEGIN_SRC ruby :tangle ../src/boast/Split/KSplitOssBoast.rb :noweb tangle
           class KSplitBoast < KSplitOss
             def generate
               if @opts[:unroll] then
